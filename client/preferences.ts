@@ -156,6 +156,8 @@ export interface EnhancerPreferences {
   assistantMarkdown: boolean;
   /** Leave replies containing UI fences to another renderer. */
   liveUiReplies: boolean;
+  /** Which renderer handles replies containing local files. */
+  fileOpeningMode: StoredPreferences["fileOpeningMode"];
   /** Tool names and MCP server names whose calls stay with the host or another plugin. */
   passThroughTools: string;
   /**
@@ -255,6 +257,7 @@ export const DEFAULT_PREFERENCES: Readonly<EnhancerPreferences> = {
   selectionActions: true,
   assistantMarkdown: true,
   liveUiReplies: false,
+  fileOpeningMode: "better-paseo",
   passThroughTools: "",
   googleFavicons: false,
   linkTitles: true,
