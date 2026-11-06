@@ -19,6 +19,7 @@ import { standardFoldActive } from "./client/tools/standard-fold";
 import { transformNotification } from "./client/notice-transform";
 import { agentMessageSchema } from "./client/tools/agent-message";
 import { assistantRows, hasBrowserPromptFence, hasUiFence } from "./client/assistant-transform";
+import { assistantNeedsNativeBlocks } from "./client/assistant-native-blocks";
 import { assistantNeedsNativeFiles } from "./client/assistant-native-files";
 import { externalHistoryRows } from "./client/external-history";
 import { embeddedFontsRpc } from "./shared/font-rpc";
@@ -244,7 +245,7 @@ export default function contribute(client: PluginClientContext) {
   const removeAssistantTransformer = followPreference(
     (preferences) => !preferences.assistantMarkdown ? "host" : preferences.liveUiReplies ? "live-ui" : "markdown",
     () =>
-      followPreference("fileOpeningMode", () => addChatTransformer({
+      followPreference("fileOpeningMode", () => followPreference("nativeBlockLanguages", () => addChatTransformer({
         id: "omp-enhanced-assistant",
         query: { itemType: "assistant_message" },
         transform({ item, phase }) {
@@ -255,20 +256,23 @@ export default function contribute(client: PluginClientContext) {
           if (preferences.liveUiReplies && hasUiFence(item.text, phase)) return undefined;
           if (hasBrowserPromptFence(item.text)) return undefined;
           const imported = externalHistoryRows(item.text, phase, item.messageId);
+          const needsNative = (text: string) =>
+            assistantNeedsNativeBlocks(text, preferences.nativeBlockLanguages) ||
+            (preferences.fileOpeningMode === "paseo" && assistantNeedsNativeFiles(text));
           // Imported tool output is source, not prose. Keep its specialized
-          // cards unless an actual prose row needs native file navigation.
-          const nativeFiles = preferences.fileOpeningMode === "paseo" && (imported
+          // cards unless an actual prose row needs the host renderer.
+          const nativeReply = imported
             ? imported.some((row) => {
               const data = row.data;
               return row.kind === "omp-assistant" && data !== null &&
                 typeof data === "object" && !Array.isArray(data) &&
-                typeof data.text === "string" && assistantNeedsNativeFiles(data.text);
+                typeof data.text === "string" && needsNative(data.text);
             })
-            : assistantNeedsNativeFiles(item.text));
-          if (nativeFiles) return undefined;
+            : needsNative(item.text);
+          if (nativeReply) return undefined;
           return { items: imported ?? assistantRows(item.text, phase) };
         },
-      })),
+      }))),
   );
 
   const removeAssistantRenderer = client.addTimelineRenderer({
