@@ -19,6 +19,11 @@ export { FILE_OPEN_APPS, type FileOpenApp } from "./file-open-apps";
  * default.
  */
 
+export function nativeBlockPatternError(pattern: string): string | null {
+  try { new RegExp(pattern, "i"); return null; }
+  catch (error) { return error instanceof Error ? error.message : String(error); }
+}
+
 export const ACCENT_IDS = ["host", "jade", "violet", "amber", "rose", "zinc", "midnight", "claude", "ghostty", "pureBlack"] as const;
 /**
  * Inline code text on iOS and Android, where the span has no fill. One shade
@@ -164,6 +169,7 @@ export const preferencesSchema = z.preprocess((raw) => migrateHoverDelay(migrate
   assistantMarkdown: flag(true),
   liveUiReplies: flag(false),
   fileOpeningMode: z.enum(["better-paseo", "paseo"]).catch("better-paseo"),
+  nativeBlockLanguages: z.array(z.string()).catch([]),
   markdownVariant: z.enum(MARKDOWN_VARIANTS_STORED).catch("document"),
   rowLabelStyle: z.enum(ROW_LABEL_STYLES).catch("icon"),
   compactRowSpacing: flag(true),
