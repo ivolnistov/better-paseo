@@ -619,6 +619,13 @@ only their whole names, so `github` and `timeline` stay out.
   standard viewer, including its native footer, because plugins cannot open its file panel directly.
   In this mode, completed imported history checks prose only; tool-only paths keep their cards.
   A prose match hands back the entire message, so import markers may appear.
+- **Blocks handled by Paseo** is a list of case-insensitive regular expressions, empty by
+  default. Each is tested against the first language label of a fenced block, so `^drawio$`
+  matches ` ```drawio ` and ` ```DRAWIO title `; use `^` and `$` for a whole label. Fences inside
+  another code block or indented code do not count. A match hands the whole reply, including
+  its footer, to Paseo or another installed plugin, also while an unfinished fence is streaming.
+  Imported history checks reply prose, not tool output. Invalid patterns cannot be added and
+  are ignored if stored. With no entries, Mermaid keeps using Paseo’s renderer as above.
 - Turn **Plugin markdown for replies** off for remote images.
 
 Choose **Copy as image** from the selection menu to copy the selected rows with the header. The PNG preserves the table styling and has transparent margins.
@@ -1001,6 +1008,7 @@ and hides Agent steps and the Tool calls, Spacing, Messages and Hover previews g
 | Messages | Plugin markdown for replies | On | Off hands replies to Paseo, restoring its full footer and enabling host images and Paseo's file links. Mermaid diagrams work with plugin Markdown on. |
 | Messages | Let genui render interactive replies | On | Hands replies with `ui` or `app` code blocks to another renderer. Without one, Paseo shows ordinary Markdown without the plugin reply footer. |
 | Messages | Use Paseo's file viewer | Off | Off keeps plugin reply rendering and daemon-side file opening; on uses Paseo's standard viewer and footer for local-file replies. Shared by clients on this host. |
+| Messages | Blocks handled by Paseo | Empty | Case-insensitive regexes for the first fence language label; a matching reply and its footer go to Paseo or an installed plugin. Shared by clients on this host. |
 | Messages | Reply footer | On | The plugin footer under each completed turn's final reply: Copy, model, time, duration and Translate. Paseo 0.17.5 and later draw their own footer (Copy, Fork, duration) below it; turn this off to keep only Paseo's. |
 | Messages | Select text in table cells | Off | Phones only: lets a long press inside a Markdown table cell select part of its text like a paragraph, turning off whole-cell selection gestures. |
 | Messages | Tools left to other plugins | Empty | Tool names or MCP server names, separated by commas, whose calls Paseo or another plugin draws. |
