@@ -171,7 +171,7 @@ const en = {
   markdownTips: [{ label: "Supported", text: "Headings, lists and highlighted code blocks drawn by the plugin; completed Mermaid blocks use Paseo’s diagram renderer." }, { label: "Limitations", text: "Use Paseo's file viewer to open local-file replies in Paseo. Turn this off for remote images." }],
   fileOpeningTitle: "Use Paseo's file viewer",
   fileOpeningTips: [
-    { label: "Off (default)", text: "Keep plugin rendering. Desktop links open on the daemon's computer; touch copies the path." },
+    { label: "Off (default)", text: "Keep plugin rendering and preview supported text files in the details panel. Other files open or reveal on the daemon’s computer on desktop, or copy their path on touch." },
     { label: "On", text: "Local-file replies use the standard viewer and native footer. The whole reply is handed back because plugins cannot open Paseo's file panel directly." },
   ],
   nativeBlocksTitle: "Blocks handled by Paseo",
@@ -464,7 +464,7 @@ const zh: SettingsStrings = {
   markdownTips: [{ label: "支持内容", text: "由插件绘制标题、列表和语法高亮代码块；完整的 Mermaid 代码块由 Paseo 绘图。" }, { label: "使用限制", text: "开启“使用 Paseo 文件查看器”可在 Paseo 中打开含本地文件的回复。需要远程图片时请关闭。" }],
   fileOpeningTitle: "使用 Paseo 文件查看器",
   fileOpeningTips: [
-    { label: "关闭（默认）", text: "保留插件渲染。桌面链接在 daemon 那台电脑上打开；触控设备上复制路径。" },
+    { label: "关闭（默认）", text: "保留插件渲染，并在详情面板中预览支持的文本文件。其他文件在桌面端由 daemon 打开或定位，触控设备上则复制路径。" },
     { label: "开启", text: "含本地文件的回复使用标准查看器和原生信息栏。插件无法直接打开 Paseo 的文件面板，因此整条回复会交给 Paseo。" },
   ],
   nativeBlocksTitle: "交给 Paseo 处理的代码块",

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ToolCallTimelineItem } from "@getpaseo/protocol/agent-types";
 import { transformToolCallAt } from "../../client/tools/transform";
+import { hostDropsItem } from "../../client/tools/host-dropped";
 import { foldedWorkVerb, standardFoldActive } from "../../client/tools/standard-fold";
 import { DEFAULT_PREFERENCES, type EnhancerPreferences } from "../../client/preferences";
 
@@ -50,6 +51,19 @@ describe("standard work card fold", () => {
     expect(rows(edit, { ...FOLDING, chatEnabled: false })).toBe(1);
     // The prompt bubble is not an anchor, so its switch does not keep the row.
     expect(rows(edit, { ...FOLDING, enhancedUserBubble: false })).toBe(0);
+  });
+
+  it.each([
+    { fileOpeningMode: "paseo" },
+    { nativeBlockLanguages: ["^drawio$"] },
+  ] satisfies Partial<EnhancerPreferences>[])("keeps edits and writes when replies can leave the plugin (%o)", (setting) => {
+    const preferences = { ...FOLDING, ...setting };
+    expect(standardFoldActive(preferences)).toBe(false);
+    for (const item of [edit, write]) {
+      expect(rows(item, preferences)).toBe(1);
+      expect(hostDropsItem(item, preferences)).toBe(false);
+      expect(hostDropsItem(item, FOLDING)).toBe(true);
+    }
   });
 
   it("leaves simple and detailed as they were", () => {

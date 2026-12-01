@@ -216,6 +216,33 @@ describe("preferences read while the plugin loads", () => {
     cleanup();
   });
 
+  it("reprojects Standard edit rows when the reply handoff settings change", async () => {
+    const { contribute, preferences } = await load();
+    const plugin = fakeClient(() => new Promise(() => {}));
+    const cleanup = contribute(plugin.client as never);
+    const active = () => plugin.active("omp-enhanced-tool-call")[0]!;
+    const edit = { item: {
+      type: "tool_call", name: "Edit", callId: "edit-1", status: "completed", error: null,
+      detail: { type: "edit", filePath: "src/file.ts", unifiedDiff: "@@\n-a\n+b" },
+    }, phase: "complete" };
+
+    const folding = active();
+    expect(folding.transform(edit)).toEqual({ items: [] });
+    preferences.updateEnhancerPreferences({ fileOpeningMode: "paseo" });
+    expect(folding.removed).toBe(true);
+    const showing = active();
+    expect(showing.transform(edit)).toMatchObject({ items: [{ kind: "omp-tool-call" }] });
+
+    preferences.updateEnhancerPreferences({ fileOpeningMode: "better-paseo", nativeBlockLanguages: ["^drawio$"] });
+    expect(active()).toBe(showing);
+    expect(showing.transform(edit)).toMatchObject({ items: [{ kind: "omp-tool-call" }] });
+
+    preferences.updateEnhancerPreferences({ nativeBlockLanguages: [] });
+    expect(showing.removed).toBe(true);
+    expect(active().transform(edit)).toEqual({ items: [] });
+    cleanup();
+  });
+
   it("reprojects history when the timeline level changes", async () => {
     const { contribute, preferences } = await load();
     const plugin = fakeClient(() => Promise.resolve({ status: "ready", revision: "r1", values: { timelineLevel: "detailed" } }));
