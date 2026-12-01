@@ -9,12 +9,11 @@ import { isUndrawnCall } from "./undrawn-call";
 import { timelineQuestionData } from "./user-questions";
 import { agentMessageFromDetail, agentMessageSchema, senderlessAgentMessage } from "./agent-message";
 import { cursorPlanTitle, showToolAtLevel } from "./timeline-level";
-import { standardFoldActive } from "./standard-fold";
+import { standardFoldActive, type StandardFoldPreferences } from "./standard-fold";
 import { leavesToolToOtherPlugins } from "./pass-through";
 import type { EnhancerPreferences } from "../preferences";
 
-export type ToolTimelinePreferences = Pick<EnhancerPreferences,
-  "chatEnabled" | "timelineLevel" | "assistantMarkdown"> & Partial<Pick<EnhancerPreferences, "passThroughTools">>;
+export type ToolTimelinePreferences = StandardFoldPreferences & Partial<Pick<EnhancerPreferences, "passThroughTools">>;
 
 type JsonValue = boolean | null | number | string | JsonValue[] | { [key: string]: JsonValue };
 

@@ -43,14 +43,15 @@ export function foldedFilePath(item: FoldInput): string | undefined {
   return pathOf(item.detail);
 }
 
-/**
- * Whether the standard level moves successful edits into the card. The plugin
- * has to draw the assistant reply, which is where the card sits.
- */
-export function standardFoldActive(preferences: Pick<EnhancerPreferences,
-  "chatEnabled" | "timelineLevel" | "assistantMarkdown">): boolean {
+export type StandardFoldPreferences = Pick<EnhancerPreferences,
+  "chatEnabled" | "timelineLevel" | "assistantMarkdown"> &
+  Partial<Pick<EnhancerPreferences, "fileOpeningMode" | "nativeBlockLanguages">>;
+
+/** The tool transformer cannot see its turn's reply, so keep edit rows when a setting can hand off the work card's anchor. */
+export function standardFoldActive(preferences: StandardFoldPreferences): boolean {
   return preferences.chatEnabled && preferences.timelineLevel === "standard" &&
-    preferences.assistantMarkdown;
+    preferences.assistantMarkdown && preferences.fileOpeningMode !== "paseo" &&
+    (preferences.nativeBlockLanguages?.length ?? 0) === 0;
 }
 
 /**
