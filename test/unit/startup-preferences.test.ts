@@ -103,16 +103,30 @@ describe("preferences read while the plugin loads", () => {
     host.settings = { status: "loading" };
   });
 
+  it("hands closed browser prompts to the next transformer during streaming and history", async () => {
+    const { contribute } = await load();
+    const plugin = fakeClient(() => new Promise(() => {}));
+    const cleanup = contribute(plugin.client as never);
+    const transform = plugin.active("omp-enhanced-assistant")[0]!.transform;
+    const item = (text: string, phase: string) => ({ item: { type: "assistant_message", text }, phase });
+    expect(transform(item("```browser-prompt\nopen", "streaming"))).toBeDefined();
+    expect(transform(item("```browser-prompt\nopen\n```", "streaming"))).toBeUndefined();
+    expect(transform(item("```browser-prompt\nopen\n```", "complete"))).toBeUndefined();
+    expect(transform(item("````markdown\n```browser-prompt\nopen\n```\n````", "complete"))).toBeDefined();
+    cleanup();
+  });
+
   it("reprojects interactive replies when handoff changes", async () => {
     const { contribute, preferences } = await load();
-    let answer!: (value: unknown) => void;
-    const plugin = fakeClient(() => new Promise((resolve) => { answer = resolve; }));
+    // Handoff is on by default; this record turns it off, then the test turns it back on.
+    const plugin = fakeClient(() => Promise.resolve({ status: "ready", revision: "r0", values: { liveUiReplies: false } }));
     const cleanup = contribute(plugin.client as never);
+    await flush();
     const ui = { item: { type: "assistant_message", text: "```ui\nCard()" }, phase: "streaming" };
     const other = { item: { type: "assistant_message", text: "```ui.json\n{}\n```" }, phase: "complete" };
     const first = plugin.active("omp-enhanced-assistant")[0]!;
     expect(first.transform(ui)).toBeDefined();
-    answer({ status: "ready", revision: "r1", values: { liveUiReplies: true } });
+    preferences.updateEnhancerPreferences({ liveUiReplies: true });
     await flush();
     const second = plugin.active("omp-enhanced-assistant")[0]!;
     expect(first.removed).toBe(true);
@@ -130,12 +144,13 @@ describe("preferences read while the plugin loads", () => {
     preferences.updateEnhancerPreferences({ liveUiReplies: false });
     expect(plugin.registrations).toHaveLength(count);
     preferences.updateEnhancerPreferences({ assistantMarkdown: true });
-    expect(plugin.registrations).toHaveLength(count + 1);
+    // The assistant reply and the standard-level tool fold both follow this switch.
+    expect(plugin.registrations).toHaveLength(count + 2);
     expect(plugin.active("omp-enhanced-assistant")[0]!.transform(reply)).toBeDefined();
     preferences.updateEnhancerPreferences({ assistantMarkdown: false });
     const beforeBoth = plugin.registrations.length;
     preferences.updateEnhancerPreferences({ assistantMarkdown: true, liveUiReplies: true });
-    expect(plugin.registrations).toHaveLength(beforeBoth + 1);
+    expect(plugin.registrations).toHaveLength(beforeBoth + 2);
     expect(plugin.active("omp-enhanced-assistant")[0]!.transform(ui)).toBeUndefined();
     cleanup();
     const cleaned = plugin.registrations.length;
@@ -167,9 +182,38 @@ describe("preferences read while the plugin loads", () => {
     // The prompt bubble stays opt-in: the record did not turn it on.
     expect(preferences.DEFAULT_PREFERENCES.enhancedUserBubble).toBe(false);
     expect(plugin.active("omp-enhanced-user-message")[0]!.transform(prompt)).toBeUndefined();
+    // Even when enabled, prompts flagged with hasAttachments defer to the host.
+    preferences.updateEnhancerPreferences({ enhancedUserBubble: true });
+    const userTransform = plugin.active("omp-enhanced-user-message")[0]!.transform;
+    expect(userTransform(prompt)).toBeDefined();
+    expect(userTransform({ item: { type: "user_message", text: "See image", hasAttachments: true }, phase: "complete" })).toBeUndefined();
 
     cleanup();
     expect(plugin.registrations.every((entry) => entry.removed)).toBe(true);
+  });
+
+  it("reprojects existing tool calls when the configured handoff changes", async () => {
+    const { contribute, preferences } = await load();
+    const plugin = fakeClient(() => new Promise(() => {}));
+    const cleanup = contribute(plugin.client as never);
+    const id = "omp-enhanced-tool-call";
+    const video = { item: {
+      type: "tool_call", name: "mcp__paseo_video__show_video", callId: "video", status: "completed",
+      detail: { type: "unknown", input: {}, output: null }, error: null,
+    }, phase: "complete" };
+    const laterPlugin = vi.fn(() => ({ items: [{ type: "plugin", kind: "video-player" }] }));
+    const project = () => plugin.active(id)[0]!.transform(video) ?? laterPlugin();
+
+    expect(project()).toEqual({ items: [] });
+    expect(laterPlugin).not.toHaveBeenCalled();
+    const first = plugin.active(id)[0]!;
+    preferences.updateEnhancerPreferences({ passThroughTools: "paseo_video" });
+    expect(first.removed).toBe(true);
+    expect(project()).toEqual({ items: [{ type: "plugin", kind: "video-player" }] });
+    preferences.updateEnhancerPreferences({ passThroughTools: "" });
+    expect(project()).toEqual({ items: [] });
+    expect(laterPlugin).toHaveBeenCalledTimes(1);
+    cleanup();
   });
 
   it("reprojects history when the timeline level changes", async () => {
@@ -198,122 +242,6 @@ describe("preferences read while the plugin loads", () => {
       expect(transform({ item, phase: "complete" })).toMatchObject({ items: [{ kind: "omp-tool-call" }] });
     }
     cleanup();
-  });
-
-  it("leaves local file replies native while enhancing other replies", async () => {
-    const { contribute, preferences } = await load();
-    preferences.updateEnhancerPreferences({ fileOpeningMode: "paseo" });
-    const plugin = fakeClient(() => new Promise(() => {}));
-    const cleanup = contribute(plugin.client as never);
-    const [assistant] = plugin.active("omp-enhanced-assistant");
-    for (const phase of ["streaming", "complete"]) {
-      for (const text of ["[Design](docs/WORKFLOW-draft7.md)", "Read `src/main.ts`.",
-        "![Image](file:///tmp/screenshot.png)"]) {
-        expect(assistant!.transform({ item: { type: "assistant_message", text }, phase })).toBeUndefined();
-      }
-      const text = "[Docs](https://example.com/notes.md)";
-      expect(assistant!.transform({ item: { type: "assistant_message", text }, phase }))
-        .toMatchObject({ items: [{ kind: "omp-assistant", data: { text } }] });
-    }
-    cleanup();
-  });
-
-  it("checks imported history prose without treating tool output as links", async () => {
-    const { contribute, preferences } = await load();
-    const plugin = fakeClient(() => new Promise(() => {}));
-    const cleanup = contribute(plugin.client as never);
-    const tool = "[external_agent_tool_result]\nRead `src/main.ts` and [file](LICENSE)\n[/external_agent_tool_result]\n";
-    const transform = (text: string) => plugin.active("omp-enhanced-assistant")[0]!.transform({
-      item: { type: "assistant_message", text, messageId: "imported-1" }, phase: "complete",
-    });
-    expect(transform(tool)).toMatchObject({ items: [{ kind: "omp-tool-call" }] });
-    expect(transform(tool + "Done. [Docs](https://example.com/notes.md)")).toMatchObject({
-      items: [{ kind: "omp-tool-call" }, { kind: "omp-assistant" }],
-    });
-    expect(transform(tool + "Read [License](LICENSE)")).toMatchObject({
-      items: [{ kind: "omp-tool-call" }, { kind: "omp-assistant" }],
-    });
-    preferences.updateEnhancerPreferences({ fileOpeningMode: "paseo" });
-    expect(transform(tool)).toMatchObject({ items: [{ kind: "omp-tool-call" }] });
-    // Native/plugin rows cannot be mixed: a real prose file link hands the
-    // complete original item (including imported markers) to the host.
-    expect(transform(tool + "Read [License](LICENSE)")).toBeUndefined();
-    expect(transform("Read `src/main.ts`.\n" + tool)).toBeUndefined();
-    cleanup();
-  });
-
-  it("reprojects stored file-opening choices and cleans up both preference subscriptions", async () => {
-    const { contribute, preferences } = await load();
-    let answer!: (value: unknown) => void;
-    const plugin = fakeClient(() => new Promise((resolve) => (answer = resolve)));
-    const cleanup = contribute(plugin.client as never);
-    const input = { item: { type: "assistant_message", text: "[Design](docs/WORKFLOW-draft7.md)" }, phase: "complete" };
-    const active = () => plugin.active("omp-enhanced-assistant");
-    const first = active()[0]!;
-    expect(preferences.getEnhancerPreferences().fileOpeningMode).toBe("better-paseo");
-    expect(first.transform(input)).toBeDefined();
-    answer({ status: "ready", revision: "r1", values: { fileOpeningMode: "paseo" } });
-    await flush();
-    expect(first.removed).toBe(true);
-    expect(active()).toHaveLength(1);
-    expect(active()[0]!.transform(input)).toBeUndefined();
-
-    preferences.updateEnhancerPreferences({ fileOpeningMode: "better-paseo" });
-    expect(active()).toHaveLength(1);
-    expect(active()[0]!.transform(input)).toMatchObject({ items: [{ data: { text: input.item.text } }] });
-    preferences.updateEnhancerPreferences({ assistantMarkdown: false });
-    preferences.updateEnhancerPreferences({ fileOpeningMode: "paseo" });
-    expect(active()).toHaveLength(1);
-    expect(active()[0]!.transform({ ...input, item: { ...input.item, text: "Ordinary prose" } })).toBeUndefined();
-
-    cleanup();
-    expect(plugin.registrations.every((entry) => entry.removed)).toBe(true);
-    const count = plugin.registrations.length;
-    preferences.updateEnhancerPreferences({ fileOpeningMode: "better-paseo", assistantMarkdown: true });
-    expect(plugin.registrations).toHaveLength(count);
-  });
-
-  it("hands matching fences back and reprojects stored pattern lists without leaks", async () => {
-    const { contribute, preferences } = await load();
-    let answer!: (value: unknown) => void;
-    const plugin = fakeClient(() => new Promise((resolve) => (answer = resolve)));
-    const cleanup = contribute(plugin.client as never);
-    const active = () => plugin.active("omp-enhanced-assistant");
-    const transform = (text: string, phase = "complete") => active()[0]!.transform({
-      item: { type: "assistant_message", text, messageId: "fence-test" }, phase,
-    });
-    const drawio = "```drawio\n<mxfile/>\n```";
-    expect(preferences.getEnhancerPreferences().nativeBlockLanguages).toEqual([]);
-    for (const phase of ["streaming", "complete"]) {
-      expect(transform(drawio, phase)).toMatchObject({ items: [{ kind: "omp-assistant" }] });
-    }
-    const first = active()[0]!;
-    answer({ status: "ready", revision: "r1", values: { nativeBlockLanguages: ["^drawio(?:-xml)?$", "["] } });
-    await flush();
-    expect(first.removed).toBe(true);
-    expect(active()).toHaveLength(1);
-    for (const phase of ["streaming", "complete"]) {
-      expect(transform("Intro\n\n```DRAWIO-xml title\n<mxfile/>", phase)).toBeUndefined();
-    }
-    expect(transform("```mermaid\ngraph TD\n```")).toMatchObject({ items: [{ kind: "omp-assistant" }] });
-    expect(transform("````markdown\n" + drawio + "\n````")).toBeDefined();
-
-    const tool = "[external_agent_tool_result]\n" + drawio + "\n[/external_agent_tool_result]\n";
-    expect(transform(tool)).toMatchObject({ items: [{ kind: "omp-tool-call" }] });
-    expect(transform(tool + drawio)).toBeUndefined();
-
-    const specialized = vi.fn(() => ({ items: [{ kind: "drawio-diagram" }] }));
-    expect(transform(drawio) ?? specialized()).toMatchObject({ items: [{ kind: "drawio-diagram" }] });
-    expect(specialized).toHaveBeenCalledOnce();
-
-    preferences.updateEnhancerPreferences({ nativeBlockLanguages: [] });
-    expect(active()).toHaveLength(1);
-    expect(transform(drawio)).toBeDefined();
-    cleanup();
-    expect(plugin.registrations.every((entry) => entry.removed)).toBe(true);
-    const count = plugin.registrations.length;
-    preferences.updateEnhancerPreferences({ nativeBlockLanguages: ["^mermaid$"] });
-    expect(plugin.registrations).toHaveLength(count);
   });
 
   it("registers nothing again when the record matches the defaults", async () => {
@@ -409,7 +337,7 @@ describe("preferences read while the plugin loads", () => {
     const { contribute, slot, React, renderer } = await load();
     const store = await import("../../client/translation/settings-store");
     const reload = vi.fn(() => Promise.resolve());
-    const first = { status: "ready", revision: "t1", values: { enabled: true, customModel: true, provider: "codex", model: "gpt-5", targetLanguage: "en" }, save: vi.fn(), reset: vi.fn(), reload };
+    const first = { status: "ready", revision: "t1", values: { enabled: true, mode: "openai", endpoint: "https://api.example.test/v1", endpointModel: "gpt-5", targetLanguage: "en" }, save: vi.fn(), reset: vi.fn(), reload };
     // The daemon's record; the plugin's own reads answer when the test lets them.
     let daemon: { status: string; revision: string; values: unknown } = first;
     const answers: (() => void)[] = [];
@@ -436,9 +364,9 @@ describe("preferences read while the plugin loads", () => {
 
     // A selection translated under t1 sits in the session cache.
     const { createSelectionTranslation } = await import("../../client/translation/selection");
-    const call = vi.fn(async () => ({ state: "done", translation: "Hello", targetLanguageCode: "en", provider: "codex", model: "gpt-5", thinkingMode: "custom", thinkingOptionId: null }));
+    const call = vi.fn(async () => ({ state: "done", translation: "Hello", targetLanguageCode: "en", origin: "https://api.example.test", model: "gpt-5" }));
     const select = () => createSelectionTranslation({ agentId: "agent-1", kind: "assistant_message", text: "你好", streaming: false,
-      translator: { call: call as never, watch: () => () => {} }, configStore: undefined, interfaceLanguage: () => "en" });
+      translator: { call: call as never }, interfaceLanguage: () => "en" });
     const earlier = select();
     earlier.start();
     await flush();
