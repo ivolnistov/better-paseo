@@ -161,12 +161,12 @@ export interface EnhancerPreferences {
   assistantMarkdown: boolean;
   /** Leave replies containing UI fences to another renderer. */
   liveUiReplies: boolean;
+  /** Case-insensitive regexes for a fence language whose reply is left to the host. */
+  nativeBlockLanguages: string[];
   /** The plugin's footer under a completed turn's final reply. Paseo 0.17.5 and later draw their own below it. */
   showReplyFooter: boolean;
   /** Which renderer handles replies containing local files. */
   fileOpeningMode: StoredPreferences["fileOpeningMode"];
-  /** Case-insensitive regexes for a fence language whose reply is left to the host. */
-  nativeBlockLanguages: string[];
   /** Tool names and MCP server names whose calls stay with the host or another plugin. */
   passThroughTools: string;
   /**
@@ -269,9 +269,9 @@ export const DEFAULT_PREFERENCES: Readonly<EnhancerPreferences> = {
   // Replies with ```ui/```app fences go to genui (or another live renderer)
   // by default; without one Paseo shows ordinary Markdown.
   liveUiReplies: true,
+  nativeBlockLanguages: [],
   showReplyFooter: true,
   fileOpeningMode: "better-paseo",
-  nativeBlockLanguages: [],
   passThroughTools: "",
   googleFavicons: false,
   linkTitles: true,

@@ -19,8 +19,9 @@ import { standardFoldActive } from "./client/tools/standard-fold";
 import { transformNotification } from "./client/notice-transform";
 import { agentMessageSchema } from "./client/tools/agent-message";
 import { assistantRows, hasBrowserPromptFence, hasUiFence } from "./client/assistant-transform";
-import { assistantNeedsNativeBlocks } from "./client/assistant-native-blocks";
 import { assistantNeedsNativeFiles } from "./client/assistant-native-files";
+import { workspaceFileOpener } from "./client/workspace-file-opener";
+import { assistantNeedsNativeBlocks } from "./client/assistant-native-blocks";
 import { externalHistoryRows } from "./client/external-history";
 import { embeddedFontsRpc } from "./shared/font-rpc";
 import { markBitmapsRpc } from "./shared/mark-rpc";
@@ -42,6 +43,7 @@ function toJsonValue(value: unknown): JsonValue {
 }
 
 export default function contribute(client: PluginClientContext) {
+  const openWorkspaceFile = workspaceFileOpener(client);
   loadMark("contribute.start");
   // The daemon's preferences, asked for before anything else: iOS and Android
   // have no local copy, and a row's settings hook would ask only once rows
@@ -256,11 +258,11 @@ export default function contribute(client: PluginClientContext) {
           if (preferences.liveUiReplies && hasUiFence(item.text, phase)) return undefined;
           if (hasBrowserPromptFence(item.text)) return undefined;
           const imported = externalHistoryRows(item.text, phase, item.messageId);
-          const needsNative = (text: string) =>
-            assistantNeedsNativeBlocks(text, preferences.nativeBlockLanguages) ||
-            (preferences.fileOpeningMode === "paseo" && assistantNeedsNativeFiles(text));
           // Imported tool output is source, not prose. Keep its specialized
           // cards unless an actual prose row needs the host renderer.
+          const needsNative = (text: string) =>
+            assistantNeedsNativeBlocks(text, preferences.nativeBlockLanguages) ||
+            (!openWorkspaceFile && preferences.fileOpeningMode === "paseo" && assistantNeedsNativeFiles(text));
           const nativeReply = imported
             ? imported.some((row) => {
               const data = row.data;
@@ -281,7 +283,7 @@ export default function contribute(client: PluginClientContext) {
     schema: z.object({ text: z.string(), phase: z.string().optional(),
       blockIndex: z.number().int().nonnegative().optional(), messageText: z.string().optional(),
       listContinuation: z.boolean().optional(), imagePaths: z.array(z.string()).optional() }),
-    Component: LiveAssistantRenderer,
+    Component: (props) => <LiveAssistantRenderer {...props} openWorkspaceFile={openWorkspaceFile} />,
   });
 
   // A host notice — the ⓘ row a finished background job produces — is the

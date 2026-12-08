@@ -5,7 +5,8 @@ import type { Token, Tokens } from "../../../vendor/marked";
 import { openLink } from "../../open-link";
 import { PathText } from "../../../ui/path-text";
 import { useFilePreview } from "../../../details/file-preview";
-import { CHAR_RATIO_DIGIT, CHAR_RATIO_MONO, CODE_CHIP_PADDING } from "./styles";
+import { splitFileLocation } from "../../../paths/file-location";
+import { CHAR_RATIO_DIGIT, CHAR_RATIO_MONO, CODE_CHIP_PADDING, MENTION_CHIP_PADDING } from "./styles";
 import type { RenderContext } from "./context";
 import { codeSurface } from "../../host-font-escape";
 import { decodeEntities, isPathLike, softBreaks } from "./text";
@@ -15,6 +16,7 @@ import { LocalLink, labelled } from "./local-link";
 import { ProseSpan } from "../../../ui/prose-text";
 import { useCopy } from "../../../ui/use-copy";
 import { citationLabel, codexPath, type CodexToken } from "../codex";
+import { mentionLabel, normalizeMentionInlineBreaks, type MentionToken } from "../mention";
 import { InlineFollowup } from "./codex-cards";
 import { parseWebLink } from "../../../tools/web-link";
 import { publicHost } from "../../../../shared/public-host";
@@ -36,13 +38,16 @@ export function renderInline(
   keyPrefix: string,
   /** Inside a heading or `strong`: a code span keeps the bold weight. */
   inBold = false,
+  inNativeLinkLabel = false,
 ): React.ReactNode[] {
-  if (!tokens) return [];
+  const runs = normalizeMentionInlineBreaks(tokens);
+  if (!runs) return [];
   const { styles } = context;
   const codeStyle = inBold ? styles.codeSpanBold : styles.codeSpan;
+  const mentionStyle = inBold ? styles.mentionBold : styles.mention;
   const out: React.ReactNode[] = [];
 
-  tokens.forEach((token, index) => {
+  runs.forEach((token, index) => {
     const key = `${keyPrefix}i${index}`;
     switch (token.type) {
       case "codex": {
@@ -66,10 +71,20 @@ export function renderInline(
         out.push(<LocalLink key={key} path={path} label={label} context={context}><ProseSpan style={chip}>{label}</ProseSpan></LocalLink>);
         return;
       }
+      case "mention": {
+        const label = mentionLabel(token as unknown as MentionToken);
+        const spacing = inlineMentionSpacing(runs[index - 1], runs[index + 1], context.metrics.bodySize);
+        out.push(
+          <ProseSpan key={key} selectable style={spacing ? [mentionStyle, spacing] : mentionStyle}>
+            {context.renderText ? context.renderText(label) : label}
+          </ProseSpan>,
+        );
+        return;
+      }
       case "text":
         // A list item's text token wraps its own inline run.
         if (token.tokens && token.tokens.length > 0) {
-          out.push(...renderInline(token.tokens, context, key, inBold));
+          out.push(...renderInline(token.tokens, context, key, inBold, inNativeLinkLabel));
         } else {
           out.push(context.renderText ? context.renderText(softBreaks(decodeEntities(token.text))) : softBreaks(decodeEntities(token.text)));
         }
@@ -85,7 +100,8 @@ export function renderInline(
         out.push(context.renderText ? context.renderText(token.raw) : token.raw);
         return;
       case "codespan": {
-        if (isPathLike(token.text)) {
+        if (!inNativeLinkLabel && (isPathLike(token.text) ||
+          (context.openFile && isPathLike(splitFileLocation(token.text).path)))) {
           const pathStyle: TextStyle = { ...codeStyle, color: context.tokens.codePath, fontWeight: "700" };
           if (context.renderText) {
             out.push(<LocalLink key={key} path={token.text} context={context}><ProseSpan style={pathStyle}>{context.renderText(token.text)}</ProseSpan></LocalLink>);
@@ -104,29 +120,29 @@ export function renderInline(
       case "strong":
         out.push(
           <ProseSpan key={key} selectable style={styles.strong}>
-            {renderInline(token.tokens, context, key, true)}
+            {renderInline(token.tokens, context, key, true, inNativeLinkLabel)}
           </ProseSpan>,
         );
         return;
       case "em":
         out.push(
           <ProseSpan key={key} selectable style={styles.emphasis}>
-            {renderInline(token.tokens, context, key, inBold)}
+            {renderInline(token.tokens, context, key, inBold, inNativeLinkLabel)}
           </ProseSpan>,
         );
         return;
       case "del":
         out.push(
           <ProseSpan key={key} selectable style={styles.strike}>
-            {renderInline(token.tokens, context, key, inBold)}
+            {renderInline(token.tokens, context, key, inBold, inNativeLinkLabel)}
           </ProseSpan>,
         );
         return;
       case "link": {
         // A code path in a link's label must not replace its destination on hover.
-        const children = renderInline(token.tokens, { ...context, links: undefined }, key, inBold);
-        const local = localPath(token.href);
-        const spacing = inlineLinkSpacing(tokens[index - 1], tokens[index + 1], context.metrics.bodySize);
+        const children = renderInline(token.tokens, { ...context, links: undefined }, key, inBold, !!context.openFile);
+        const local = localPath(token.href, !!context.openFile);
+        const spacing = inlineLinkSpacing(runs[index - 1], runs[index + 1], context.metrics.bodySize);
         out.push(
           local !== null ? (
             <LocalLink key={key} path={local} label={inlineText(token.tokens, context.literalCodex)} context={context} spacing={spacing}>
@@ -171,8 +187,11 @@ export function renderInline(
 /** A path in inline code: a text file opens in the details panel, as a file link does. */
 function CodePath({ path, context, style }: { path: string; context: RenderContext; style: TextStyle }) {
   const preview = useFilePreview(context);
+  const open = context.openFile
+    ? (absolutePath: string, onMissing?: () => void) => context.openFile?.(path) || preview?.(absolutePath, onMissing) === true
+    : preview ?? undefined;
   return <PathText path={path} tokens={context.tokens} verbatim inline
-    linkCardPane={context.links?.pane} onReveal={context.onRevealPath} onOpen={preview ?? undefined} style={style} />;
+    linkCardPane={context.links?.pane} onReveal={context.onRevealPath} onOpen={open} style={style} />;
 }
 
 function inlineLinkSpacing(before: Token | undefined, after: Token | undefined, bodySize: number): TextStyle | undefined {
@@ -180,6 +199,12 @@ function inlineLinkSpacing(before: Token | undefined, after: Token | undefined, 
   const left = before && /[\p{L}\p{N}\p{P}]$/u.test(before.raw.slice(-2));
   const right = after && /^[\p{L}\p{N}\p{P}]/u.test(after.raw.slice(0, 2)) && after.type !== "br" && after.type !== "link";
   if (left || right) return { marginLeft: left ? bodySize / 4 : 0, marginRight: right ? bodySize / 4 : 0 };
+}
+function inlineMentionSpacing(before: Token | undefined, after: Token | undefined, bodySize: number): TextStyle | undefined {
+  if (Platform.OS !== "web") return;
+  const left = before && (before.type === "mention" || /[\p{L}\p{N}\p{P}]$/u.test(before.raw.slice(-2)));
+  const right = after && after.type !== "br" && (after.type === "mention" || /^[\p{L}\p{N}\p{P}]/u.test(after.raw.slice(0, 2)));
+  if (left || right) return { marginLeft: left ? Math.round(bodySize / 4) : 0, marginRight: right ? Math.round(bodySize / 4) : 0 };
 }
 
 /** The favicon's edge for body text: a little under the font size, as Codex sets it. */
@@ -282,6 +307,9 @@ export function inlineWidth(tokens: readonly Token[] | undefined, size: number, 
         break;
       case "codespan":
         width += textWidth(token.text, size, CHAR_RATIO_MONO) + CODE_CHIP_PADDING * 2;
+        break;
+      case "mention":
+        width += textWidth(mentionLabel(token as unknown as MentionToken), size, ratio) + MENTION_CHIP_PADDING * 2;
         break;
       case "escape":
       case "image":
