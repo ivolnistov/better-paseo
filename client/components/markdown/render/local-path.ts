@@ -1,13 +1,15 @@
 import type { Token, Tokens } from "../../../vendor/marked";
 import { isNetworkOrDevicePath } from "../../../../shared/network-path";
+import { previewsAsText } from "../../../../shared/text-file-rpc";
 import { isImagePath } from "../../../image-file";
 import { normalizePath } from "../../../paths/format-path";
-import { splitFileLocation } from "../../../paths/file-location";
+import { fileLocation, splitFileLocation } from "../../../paths/file-location";
 import { lexBlock } from "../lex";
 
 /** Resolve a Markdown destination without stripping characters that may belong to its filename. */
 export function resolveLocalLink(path: string, cwd?: string): string {
   if (path === "~" || path.startsWith("~/")) return path;
+  if (cwd && /^[A-Za-z]:[\\/]/.test(cwd) && /^\/[A-Za-z]:[\\/]/.test(path)) return normalizePath(path.slice(1));
   if (!cwd || /^(?:[\\/]|[A-Za-z]:[\\/])/.test(path)) return normalizePath(path);
   return normalizePath(`${cwd}/${path}`);
 }
@@ -31,13 +33,18 @@ export function localPath(href: string, nativeFileLinks = false): string | null 
     // `file:///C:/x.png` names `C:/x.png`.
     return /^\/[A-Za-z]:\//.test(path) ? path.slice(1) : path;
   }
-  const destination = nativeFileLinks ? splitFileLocation(trimmed).path : trimmed;
-  const windowsDrive = /^[A-Za-z]:[\\/]/.test(destination);
-  // Any other scheme (`https:`, `mailto:`, `javascript:`) is not a file.
-  const bareFileWithLines = destination !== trimmed && /^[A-Za-z][A-Za-z0-9+.-]*\.[A-Za-z0-9]+$/.test(destination);
-  if (!windowsDrive && !bareFileWithLines && /^[A-Za-z][A-Za-z0-9+.-]*:/.test(trimmed)) return null;
   const path = decoded(trimmed);
   if (path === null || isNetworkOrDevicePath(path)) return null;
+  // A bare filename with a line number (index.ts:12) looks like a URI scheme.
+  if (!/[\\/]/.test(path)) {
+    const name = fileLocation(path).path;
+    if (name !== path && !name.includes(":") && previewsAsText(name)) return path;
+  }
+  const windowsDrive = /^[A-Za-z]:[\\/]/.test(trimmed);
+  if (!windowsDrive && /^[A-Za-z][A-Za-z0-9+.-]*:/.test(trimmed)) {
+    const name = splitFileLocation(trimmed).path;
+    if (!nativeFileLinks || name === trimmed || !/^[A-Za-z][A-Za-z0-9+.-]*\.[A-Za-z0-9]+$/.test(name)) return null;
+  }
   if (nativeFileLinks) return path;
   // A word with no separator and no extension ("here") is not a file.
   return /[\\/]/.test(path) || /\.[A-Za-z0-9]+$/.test(path) ? path : null;
@@ -91,6 +98,11 @@ export function splitLocalImages(tokens: readonly Token[] | undefined): Paragrap
   return parts;
 }
 
+export function cellImagePath(cell: Tokens.TableCell) {
+  const token = cell.tokens[0];
+  return cell.tokens.length === 1 && token?.type === "image" ? localImagePath(token.href) : null;
+}
+
 const NO_IMAGES: readonly string[] = [];
 
 /** The file images the reply renders, in Markdown order. */
@@ -102,6 +114,15 @@ export function replyImagePaths(text: string, codexDirectives: boolean): readonl
       if (token.type === "paragraph") {
         for (const part of splitLocalImages((token as Tokens.Paragraph).tokens)) {
           if (part.kind === "image") paths.add(part.path);
+        }
+      }
+      if (token.type === "table") {
+        const table = token as Tokens.Table;
+        for (const row of [table.header, ...table.rows]) {
+          for (const cell of row) {
+            const path = cellImagePath(cell);
+            if (path) paths.add(path);
+          }
         }
       }
       if (token.type === "blockquote") visit((token as Tokens.Blockquote).tokens);

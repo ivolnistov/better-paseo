@@ -34,6 +34,12 @@ describe("workspace file opener", () => {
     expect(open).toHaveBeenCalledWith({ panelId: "paseo/file", params: { path: "C:/repo/src/main.ts", lineStart: 10 } }, undefined);
   });
 
+  it("uses the valid start of a reversed range when opening a native tab", () => {
+    const { open, openFile } = setup();
+    expect(openFile("workspace", "unlisted", "src/main.ts#L12-L4", "/repo")).toBe(true);
+    expect(open).toHaveBeenCalledWith({ panelId: "paseo/file", params: { path: "/repo/src/main.ts", lineStart: 12 } }, undefined);
+  });
+
   it("expands the host's home, requires a known base for relative paths and rejects network paths", () => {
     const { open, openFile } = setup();
     expect(openFile("workspace", "remote-agent", "~/README.md", undefined, "/home/demo")).toBe(true);

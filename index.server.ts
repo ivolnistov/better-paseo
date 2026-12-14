@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { open, realpath, stat, type FileHandle } from "node:fs/promises";
 import type { Stats } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -16,6 +17,8 @@ import { PREFERENCES_SETTINGS, type FileOpenApp } from "./shared/preferences-set
 import { homeDirectoryRpc, isHtmlPath, installedEditorsRpc, MISSING_PREFIX, revealPathRpc, type FileOpenErrorKind } from "./shared/file-rpc";
 import { embeddedFontsRpc } from "./shared/font-rpc";
 import { highlightRpc } from "./shared/highlight-rpc";
+import { replyAttachment } from "./server/image-attachments";
+import { readCodexImage } from "./server/codex-image";
 import { imageRpc } from "./shared/image-rpc";
 import { fileStatRpc } from "./shared/file-stat-rpc";
 import { textFileRpc } from "./shared/text-file-rpc";
@@ -148,9 +151,9 @@ function expandHome(path: string): string {
 async function resolveSelector(
   path: string,
   cwd: string,
-  options?: { allowBeside?: boolean; getProjectRoots?: ProjectRootsProvider },
+  options?: { allowBeside?: boolean; getProjectRoots?: ProjectRootsProvider; image?: boolean },
 ): Promise<ResolvedSelector> {
-  const trimmed = path.trim();
+  const trimmed = process.platform === "win32" ? path.trim().replace(/^\/(?=[A-Za-z]:[\\/])/, "") : path.trim();
   const whole = expandHome(trimmed);
   if (!whole) return { error: "No path" };
   if (isNetworkOrDevicePath(whole)) return { error: "Not a local path" };
@@ -166,6 +169,8 @@ async function resolveSelector(
       ?? (strippedTarget !== wholeTarget ? await findBesideCwd(strippedTarget, cwd, homedir(), options.getProjectRoots) : null);
     if (beside) return { path: beside };
   }
+  // A moved ImageView file can no longer prove that a space belonged to its name.
+  if (options?.image && IMAGE_MIMES[whole.slice(whole.lastIndexOf(".") + 1).toLowerCase()]) return { path: wholeTarget };
   return { path: strippedTarget };
 }
 
@@ -360,9 +365,14 @@ export default function contribute(server: PluginServerContext) {
     }
     const target = isAbsolute(resolved.path) ? resolved.path : resolve(input.cwd, resolved.path);
     const result = await previewTextFile(target);
-    return "text" in result
-      ? { path: target, text: result.text, bytes: result.bytes, error: null }
-      : { path: target, text: null, bytes: result.bytes ?? null, error: result.error, errorKind: result.errorKind };
+    if ("error" in result) {
+      return { path: target, text: null, bytes: result.bytes ?? null, error: result.error, errorKind: result.errorKind };
+    }
+    // Paseo's file explorer checks both the requested path and its real path.
+    const root = input.workspaceDirectory;
+    const inWorkspace = root !== undefined && isAbsolute(root) && !isNetworkOrDevicePath(root) &&
+      isWithinDir(root, target) && await resolveInsideWorkspace(target, root) !== null;
+    return { path: target, text: result.text, bytes: result.bytes, error: null, ...(root && { inWorkspace }) };
   });
 
   server.handle(fileStatRpc, async (input) => {
@@ -379,9 +389,9 @@ export default function contribute(server: PluginServerContext) {
     }
   });
 
-  server.handle(imageRpc, async (input) => {
+  server.handle(imageRpc, async (input, context) => {
     const empty = { dataUri: null, mime: null, width: null, height: null, bytes: null };
-    const resolved = await resolveSelector(input.path, input.cwd);
+    const resolved = await resolveSelector(input.path, input.cwd, { image: true });
     if ("error" in resolved) return { ...empty, error: resolved.error };
     const requested = resolved.path;
     const kind = requested.slice(requested.lastIndexOf(".") + 1).toLowerCase();
@@ -393,7 +403,34 @@ export default function contribute(server: PluginServerContext) {
     try {
       const confined = await resolveInsideWorkspace(target, input.cwd)
         ?? await resolveMaterializedProviderImage(target);
-      if (!confined) return { ...empty, error: "Image is outside the workspace" };
+      if (!confined) {
+        const denied = { ...empty, error: "Image is outside the workspace" };
+        if (!input.agentId || !context?.paseo) return denied;
+        const owner = context.paseo.agents.ref(input.agentId);
+        const agent = (await owner.refresh())?.agent;
+        if (!agent || agent.cwd !== input.cwd) return denied;
+        const attachment = input.imageReplyAt !== undefined && input.imageBatch?.includes(input.path)
+          ? replyAttachment(input.agentId, input.imageReplyAt, target) : null;
+        let bytes: Buffer | null | undefined = await attachment?.read();
+        if (!bytes && input.importPath) {
+          if (!attachment) return denied;
+          bytes = await attachment.save(input.importPath, mime, MAX_IMAGE_BYTES);
+        }
+        const source = bytes ? "attachment:" : "codex:";
+        bytes ??= await readCodexImage(agent, target, mime, MAX_IMAGE_BYTES, input.imageBatch, input.imageReplyAt, owner.timeline);
+        if (!bytes) {
+          const importPath = await attachment?.offer(mime, MAX_IMAGE_BYTES);
+          return importPath ? { ...denied, importPath } : denied;
+        }
+        const version = source + createHash("sha256").update(bytes).digest("hex");
+        if (input.known === version) return { ...empty, error: null, version, unchanged: true };
+        const size = readImageSize(bytes, kind);
+        return {
+          dataUri: `data:${mime};base64,${bytes.toString("base64")}`,
+          mime, width: size?.width ?? null, height: size?.height ?? null,
+          bytes: bytes.length, error: null, version,
+        };
+      }
       const entry = await stat(confined);
       if (!entry.isFile()) return { ...empty, error: "Not a file" };
       const version = `${entry.size}:${entry.mtimeMs}`;

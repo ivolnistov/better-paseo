@@ -1,7 +1,7 @@
 import { shortenHome } from "../paths/format-path";
 import { Platform } from "react-native";
 import { fileSize } from "../file-stat";
-import type { ExtendedThemeTokens } from "./theme-tokens";
+import { DARK_FAVICON_PLATE, type ExtendedThemeTokens } from "./theme-tokens";
 import { FLOAT, floatShadow, PREVIEW_HEADER, PREVIEW_ICON_STROKE, previewHeaderLook } from "../ui/tokens/float";
 import { previewPanelCss, previewPanelVars } from "../ui/preview-panel-dom";
 import { timelineActionRadius } from "../ui/timeline-actions";
@@ -59,7 +59,8 @@ const CSS = `
 /* The hover preview's header and toolbar buttons (ui/preview-panel-dom.ts). */
 ${previewPanelCss({ head: ".head", button: ".btn" })}
 /* As far from the site as a preview's title glyph from its name, in a button's box. */
-.icon { flex: none; width: 16px; height: 16px; margin-right: ${(FLOAT.item - 16) / 2}px; border-radius: 4px; object-fit: contain; }
+.icon { flex: none; width: 16px; height: 16px; margin-right: ${(FLOAT.item - 16) / 2}px; border-radius: 4px; object-fit: contain;
+  background-color: var(--favicon-plate); box-shadow: 0 0 0 1px var(--favicon-plate); }
 .globe { flex: none; width: 16px; height: 16px; margin-right: ${(FLOAT.item - 16) / 2}px; color: var(--muted); }
 .host { flex: 1; min-width: 0; font-size: 12px; line-height: 16px; font-weight: 500; color: var(--muted);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -69,7 +70,7 @@ ${previewPanelCss({ head: ".head", button: ".btn" })}
 .btn:hover, .btn:focus-visible { background-color: color-mix(in srgb, var(--fg) 9%, transparent); color: var(--fg); }
 .btn:active { background-color: color-mix(in srgb, var(--fg) 14%, transparent); color: var(--fg); }
 .btn:focus { outline: none; }
-.btn:focus-visible { box-shadow: 0 0 0 2px var(--ring); }
+.btn:focus-visible { outline: 1px solid var(--muted); outline-offset: 2px; }
 .btn svg { flex: none; }
 .btn::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 4px); right: 0; z-index: 1;
   padding: 4px 6px; border: 0; border-radius: 4px; background: var(--bg); color: var(--fg);
@@ -86,7 +87,7 @@ ${previewPanelCss({ head: ".head", button: ".btn" })}
 .go:hover { background-image: linear-gradient(to right, currentColor 0px, currentColor 3px, transparent 3px, transparent 5px);
   background-size: 5px 0.5px; background-repeat: repeat-x; background-position: 0 100%; }
 .go:focus { outline: none; }
-.go:focus-visible { box-shadow: 0 0 0 2px var(--ring); }
+.go:focus-visible { outline: 1px solid var(--muted); outline-offset: 2px; }
 
 .message { display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 16px; color: var(--muted); overflow-wrap: anywhere; }
 .message[data-tone="error"] { color: var(--danger); }
@@ -248,8 +249,8 @@ function themeVars(tokens: ExtendedThemeTokens): Array<[string, string]> {
     ["--bg", tokens.surface0], ["--fg", tokens.foreground], ["--muted", tokens.foregroundMuted],
     ["--border", tokens.v2.border], ["--head-bg", previewHeaderLook(tokens).backgroundColor],
     ["--shadow", edgeShadow(edge, floatShadow(tokens))], ["--hover", tokens.row.hover], ["--skeleton", tokens.surface2],
+    ["--favicon-plate", tokens.isDark ? DARK_FAVICON_PLATE : "transparent"],
     ["--link", tokens.link], ["--font", tokens.fontUi ?? "system-ui, sans-serif"], ["--mono", tokens.fontMono],
-    ["--ring", tokens.accent],
     ["--tip-shadow", edgeShadow(edge, CARD_SHADOW[tokens.isDark ? "dark" : "light"].rest)], ["--danger", tokens.danger], ["--done", tokens.success],
   ];
 }

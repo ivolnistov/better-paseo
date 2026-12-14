@@ -16,7 +16,7 @@
 
 > Better Paseo fork 自 [ABorakati/beautiful-chat](https://github.com/ABorakati/beautiful-chat)，从 `42b61d8`（2026-09-23）接着开发。除 Eval、Ask、Task 和审批卡片外，Beautiful Chat 原有的卡片都还在；当前的 Paseo 不会把这几类内容交给插件（见[限制与兼容性](docs/limitations-zh.md)）。本文介绍这个 fork 新增的功能和它的性能表现。
 
-> **版本要求：** 需要 Paseo `>=0.14.0`。安装命令：`paseo plugin install roundreddot/better-paseo`（详见[安装指南](docs/install-zh.md)）。
+> **版本要求：** 需要 Paseo `>=0.17.0`。安装命令：`paseo plugin install roundreddot/better-paseo`（详见[安装指南](docs/install-zh.md)）。
 
 ## 亮点
 
@@ -465,11 +465,7 @@ Oh My Pi 的 `hub` 工具和它的 GitHub 设备调用按工具名识别，有�
 
 ### 提问气泡
 
-默认由 Paseo 绘制提问，保留粘贴的图片、附件和回退菜单。打开「增强提问气泡」（默认关闭）后，提问会改用插件气泡：复制按钮常驻；对最新一条提问，在本客户端看着这一轮运行时，还会显示本轮 token 用量。
-
-Paseo 0.14.0 至 0.19.1（2026-12-04 核对过的版本）不会把提问里的图片和附件交给插件，所以打开这个气泡后，带图片或文件发出的提问只显示文字。已发布的 Paseo 也不把回退菜单交给插件，所以气泡上没有回退。如果你会发送图片或附件，或者要用回退，请保持关闭。关闭只是规避，不是修复：要等 Paseo 把这些内容交给插件后，插件才能显示（[getpaseo/paseo#11559](https://github.com/getpaseo/paseo/issues/11559)、[#11609](https://github.com/getpaseo/paseo/pull/11609)；见[插件做不到的事](docs/limitations-zh.md)）。
-
-<picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/RoundRedDot/better-paseo/releases/download/media-assets/media--docs--images--user-dark.png"><img alt="提问气泡" src="https://github.com/RoundRedDot/better-paseo/releases/download/media-assets/media--docs--images--user-light.png"></picture>
+提问由 Paseo 绘制，保留原生的图片、附件和回退菜单。
 
 ### 错误与系统消息
 
@@ -525,7 +521,7 @@ Paseo 仍会绘制原生权限提示，并负责允许和拒绝操作。agent �
 
 **Tasks** 在侧边栏顶部那一组（右侧显示「待输入 · 运行中 · 待查看」计数），也在 Command Center 里。打开后是这台主机上所有 agent 的看板，归列规则和侧边栏 workspace 状态一致：**待输入**（等得最久的在上）、**运行中**（跑得最久的在上）、**待查看**（跑完未读或失败）、**已完成**（默认最近 7 天，每次加载 50 条）和 **已归档**（同一时间窗口内已归档的 agent，以及已归档 workspace 里的 agent）。父任务自己这一轮结束后，只要还有子任务在运行或等待，它就留在运行中，计时按子任务的工作算；失败的父任务留在待查看。
 
-看板默认开启。设置页两个标签最上面都有它的开关，「任务看板」标签里开关下方是看板的实时预览。关闭后侧边栏和 Command Center 都没有入口，不订阅 agent，也不下载看板的代码。网页和桌面上按 Cmd+Shift+Y（非 Mac 上是 Ctrl+Shift+Y）打开看板；这个快捷键可以在任务看板设置里修改或清除，只保存在当前设备。具体选项见[任务看板设置](#任务看板设置)。
+看板默认开启。设置页两个标签最上面都有它的开关，「任务看板」标签里开关下方是看板的实时预览。关闭后侧边栏和 Command Center 都没有入口，不订阅 agent，也不下载看板的代码。网页和桌面上按 Cmd+Shift+Y（非 Mac 上是 Ctrl+Shift+Y）打开看板；支持原生快捷键的客户端可在 Paseo 设置 → 快捷键中修改或清除「打开任务」。已自定义或清除的快捷键仍由插件管理，直到你选择「改用 Paseo 管理」。旧客户端沿用插件的快捷键设置。具体选项见[任务看板设置](#任务看板设置)。
 
 ### 卡片
 
@@ -607,7 +603,6 @@ Paseo 仍会绘制原生权限提示，并负责允许和拒绝操作。agent �
 | 工具调用 | 自动展开失败的调用 | 关 | 开启后，失败的调用会自动展开并显示错误；你手动展开或折叠过的调用保持原样。 |
 | 间距 | 紧凑行距 | 开 | 插件行后面还有一行时，下方间距从 16pt 缩到 4pt；Paseo 已经把插件行紧挨着排好时，不再额外收紧。行间重叠时请关闭。 |
 | 间距 | 紧凑回复间距 | 开 | 已完成的回复后紧跟插件行（包括待办行）时，把间距从 16pt 缩到 4pt。重叠时请关闭。 |
-| 消息 | 增强提问气泡 | 关 | 复制按钮常驻，并显示最新一轮的 token 用量。Paseo 0.14.0 至 0.19.1 不会把提问里的图片和附件交给它，它也没有回退菜单；需要时请保持关闭。切换后已有的提问也会更新。 |
 | 消息 | 回复使用插件 Markdown | 开 | 关闭后回复交给 Paseo，恢复宿主完整信息栏，并可用宿主图片和 Paseo 的文件链接；开启时也支持 Mermaid 图表。 |
 | 消息 | 交给 genui 渲染交互式回复 | 开 | 含 `ui` 或 `app` 代码块的回复交给其他渲染器；没有对应插件时，Paseo 显示普通 Markdown，不显示插件回复信息栏。 |
 | 消息 | 交给 Paseo 处理的代码块 | 空 | 忽略大小写的正则，匹配围栏的第一个语言标签；匹配的回复及其信息栏交给 Paseo 或已安装的插件。同一主机的客户端共享。 |
@@ -641,7 +636,7 @@ Paseo 仍会绘制原生权限提示，并负责允许和拒绝操作。agent �
 | 分组 | 设置 | 默认 | 作用 |
 | --- | --- | --- | --- |
 | 任务看板 | 启用任务看板 | 开 | 在侧边栏和 Command Center 加入「任务」。关闭时没有入口，不订阅 agent，也不下载看板的代码。 |
-| 任务看板 | 快速打开任务面板 | Cmd/Ctrl+Shift+Y | 网页和桌面：Paseo 窗口有焦点时用这个快捷键打开看板。可以修改或清除；只保存在当前设备。 |
+| 任务看板 | 快速打开任务面板 | Cmd/Ctrl+Shift+Y | 网页和桌面：Paseo 窗口有焦点时用这个快捷键打开看板。支持时在 Paseo 设置 → 快捷键中修改或清除。已自定义或清除的快捷键保留到主动切换。 |
 | 任务看板 | 显示已归档泳道 | 开 | 在已完成之后多一列，列出已归档的任务和已归档 workspace 里的任务，时间窗口与已完成相同。看板工具栏上也有开关。关闭时不向 daemon 要已归档的 agent。只保存在当前设备。 |
 | 卡片 | 卡片信息密度 | 标准 | 精简、标准、完整会一次写入下面所有字段开关；手动改动任一开关后变为「自定义」。 |
 | 卡片 | 显示字段 | 标准预设 | agent 品牌标识、模型、思考等级、项目、项目图标、workspace 名称、分支、Git 状态、文件夹、完整路径、标签、关联 PR、计时 / 完成于、上下文占用环、计划胶囊和子任务摘要。标准不显示 Git 状态、完整路径和关联 PR；精简只保留模型、思考等级和计时。 |
@@ -665,7 +660,7 @@ Paseo 自带的聊天查找（macOS 上是 Cmd+F，Windows 和 Linux 上是 Ctrl
 
 macOS 上的 Ctrl+F 从不接管：在输入框里它仍然把光标前移一个字符。
 
-如果想对回复使用 Paseo 原生查找（它也能搜到未加载的历史），关闭「回复使用插件 Markdown」（以及已开启的「增强提问气泡」）。这样回复和提问由 Paseo 自己绘制，Cmd+F（Windows 和 Linux 上是 Ctrl+F）打开的就是 Paseo 的查找。工具、思考和待办卡片仍由插件绘制。
+如果想对回复使用 Paseo 原生查找（它也能搜到未加载的历史），关闭「回复使用插件 Markdown」。这样回复和提问由 Paseo 自己绘制，Cmd+F（Windows 和 Linux 上是 Ctrl+F）打开的就是 Paseo 的查找。工具、思考和待办卡片仍由插件绘制。
 
 ## 打开文件
 

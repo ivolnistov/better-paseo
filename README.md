@@ -25,7 +25,7 @@ The timeline film follows one turn on iPhone from its plan to the reply, steps t
 > Task and approval cards, which current Paseo never feeds a plugin (see
 > [Known Limitations](docs/limitations.md)). This README describes what the fork adds and how it performs.
 
-> **Requirement:** Requires Paseo `>=0.14.0`. Install via `paseo plugin install roundreddot/better-paseo` (see [Installation Guide](docs/install.md)).
+> **Requirement:** Requires Paseo `>=0.17.0`. Install via `paseo plugin install roundreddot/better-paseo` (see [Installation Guide](docs/install.md)).
 
 ## Highlights
 
@@ -693,21 +693,7 @@ names and addresses are never read. A local file link gets a file card instead (
 
 ### Prompt bubble
 
-Paseo draws the prompt by default, keeping pasted images, attachments and its rewind menu.
-**Enhanced prompt bubble** (off by default) switches prompts to the plugin's bubble: an
-always-visible copy button and, for the newest prompt while this client watches its turn, the
-turn's token usage.
-
-Paseo 0.14.0 to 0.19.1 (the releases checked on 2026-12-04) do not pass a prompt's images or
-attachments to plugins, so with this bubble on, a prompt you sent with an image or file shows its
-text only. Released Paseo also does not hand plugins its rewind menu, so the bubble has none. If
-you send images or attachments, or use rewind, leave the bubble off. Turning it off is a
-workaround, not a fix: the plugin cannot show these until Paseo passes them on
-([getpaseo/paseo#11559](https://github.com/getpaseo/paseo/issues/11559),
-[#11609](https://github.com/getpaseo/paseo/pull/11609); see
-[What a plugin cannot do](docs/limitations.md)).
-
-<picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/RoundRedDot/better-paseo/releases/download/media-assets/media--docs--images--user-dark.png"><img alt="Prompt bubble" src="https://github.com/RoundRedDot/better-paseo/releases/download/media-assets/media--docs--images--user-light.png"></picture>
+Paseo draws prompts with its native images, attachments and rewind menu.
 
 ### Errors and system messages
 
@@ -823,8 +809,9 @@ a failed parent stays in to review.
 The board is on by default. Its switch heads both tabs of the settings page, and the Tasks tab
 follows it with a live preview of the board. Turned off, there is no sidebar entry or Command Center item, no agent
 subscription, and the board's code is not fetched. On web and desktop, Cmd+Shift+Y (Ctrl+Shift+Y
-off the Mac) opens the board; the shortcut can be changed or cleared in the Tasks settings and is
-kept per device. Its options are listed under [Tasks board settings](#tasks-board-settings).
+off the Mac) opens the board by default. Change or clear **Open Tasks** in Paseo → Settings →
+Shortcuts on supported clients. Existing custom or cleared shortcuts stay in Tasks settings
+until you choose **Manage in Paseo**. Older clients keep the built-in recorder. Its options are listed under [Tasks board settings](#tasks-board-settings).
 
 ### Cards
 
@@ -999,7 +986,6 @@ and hides Agent steps and the Tool calls, Spacing, Messages and Hover previews g
 | Tool calls | Open failed calls | Off | On, a failed call opens to show its error. A call you opened or closed yourself keeps your choice. |
 | Spacing | Tight rows | On | Reduces the gap under a plugin row from 16pt to 4pt when another row follows. Rows Paseo already stacks are left alone. Turn off if rows overlap. |
 | Spacing | Tight reply | On | Reduces the gap from 16pt to 4pt when a finished reply is followed by a plugin row, including a checklist. Turn off if they overlap. |
-| Messages | Enhanced prompt bubble | Off | Keeps Copy visible and shows the newest turn's token usage. Paseo 0.14.0 to 0.19.1 do not pass a prompt's images or attachments to it, and it has no rewind menu; leave it off if you need them. Changing it updates existing prompts too. |
 | Messages | Plugin markdown for replies | On | Off hands replies to Paseo, restoring its full footer and enabling host images and Paseo's file links. Mermaid diagrams work with plugin Markdown on. |
 | Messages | Let genui render interactive replies | On | Hands replies with `ui` or `app` code blocks to another renderer. Without one, Paseo shows ordinary Markdown without the plugin reply footer. |
 | Messages | Blocks handled by Paseo | Empty | Case-insensitive regexes for the first fence language label; a matching reply and its footer go to Paseo or an installed plugin. Shared by clients on this host. |
@@ -1064,7 +1050,7 @@ agent API is required.
 | Group | Setting | Default | Effect |
 | --- | --- | --- | --- |
 | Tasks board | Enable the Tasks board | On | Adds Tasks to the sidebar and the Command Center. Off, there is no entry, no agent subscription, and the board's code is not fetched. |
-| Tasks board | Quickly open the Tasks board | Cmd/Ctrl+Shift+Y | Web and desktop: the shortcut that opens the board while Paseo is focused. Change or clear it; saved on this device only. |
+| Tasks board | Quickly open the Tasks board | Cmd/Ctrl+Shift+Y | Web and desktop: the shortcut that opens the board while Paseo is focused. Use Paseo → Settings → Shortcuts when available. Existing custom or cleared shortcuts stay here until you choose Manage in Paseo. |
 | Tasks board | Show the archived lane | On | A lane after Done with archived tasks and those of archived workspaces, in the done window. Also a switch on the board's toolbar. Off, the board asks the daemon for no archived agent. Saved on this device only. |
 | Cards | Card density | Standard | Minimal, Standard or Full sets every field switch at once; editing one switch makes it Custom. |
 | Cards | Fields | Standard's set | Agent brand mark, model, thinking level, project, project icon, workspace name, branch, Git status, folder, full path, labels, linked PR, timer or finish time, context usage ring, plan capsule and subtask summary. Standard leaves Git status, full path and linked PR off; Minimal keeps model, thinking and the timer. |
@@ -1094,7 +1080,7 @@ previous, Escape to close. It only sees loaded messages; scroll up to include ol
 On macOS Ctrl+F is never taken: in a text field it still moves the caret a character forward.
 
 To use Paseo's native find for replies, which also searches unloaded history, turn off **Plugin
-markdown for replies** (and **Enhanced prompt bubble** if it is on). Paseo then draws replies and
+markdown for replies**. Paseo then draws replies and
 prompts itself and Cmd+F (Ctrl+F on Windows and Linux) opens its own find. Tool, reasoning and
 checklist cards stay with the plugin.
 

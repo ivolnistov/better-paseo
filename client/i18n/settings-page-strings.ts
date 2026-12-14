@@ -158,9 +158,6 @@ const en = {
     "Reduce spacing between a finished reply and the next plugin row. Turn off if they overlap.",
 
   sectionMessages: "Messages",
-  bubbleTitle: "Enhanced prompt bubble",
-  bubbleDescription:
-    "Show token usage and a Copy button. Paseo 0.14.0 to 0.19.1 do not pass a prompt's images or attachments to this bubble, and it has no rewind menu. Turn it off if you need them.",
   markdownTitle: "Plugin markdown for replies",
   liveUiTitle: "Let genui render interactive replies",
   passThroughToolsTitle: "Tools left to other plugins",
@@ -257,6 +254,7 @@ const en = {
   agentReferenceLabel: "Reference version",
   agentReferencePackage: (name: string) => `Reference source: npm ${name} latest tag`,
   agentLatestSource: "Latest source: official npm package latest tag",
+  agentClaudeSource: "Latest source: Claude Code native releases",
   agentAntigravitySource: "Latest source: official Antigravity CLI manifest",
   agentLatestPackage: (name: string) => `Latest source: npm ${name} latest tag`,
   agentOriginalInstaller: "An update command cannot be verified for this installation. Use its original installer.",
@@ -453,8 +451,6 @@ const zh: SettingsStrings = {
   replySpacingDescription: "缩小已完成回复与后续插件行的间距；重叠时请关闭。",
 
   sectionMessages: "消息",
-  bubbleTitle: "增强提问气泡",
-  bubbleDescription: "显示 token 用量和复制按钮。Paseo 0.14.0 至 0.19.1 不会把提问里的图片和附件交给这个气泡，气泡上也没有回退菜单；需要时请关闭。",
   markdownTitle: "回复使用插件 Markdown",
   liveUiTitle: "交给 genui 渲染交互式回复",
   passThroughToolsTitle: "交给其他插件的工具",
@@ -542,6 +538,7 @@ const zh: SettingsStrings = {
   agentReferenceLabel: "参考版本",
   agentReferencePackage: (name: string) => `参考版本来源：npm ${name} 的 latest 标签`,
   agentLatestSource: "最新版本来源：npm 官方包的 latest 标签",
+  agentClaudeSource: "最新版本来源：Claude Code 原生发布渠道",
   agentAntigravitySource: "最新版本来源：Antigravity CLI 官方版本清单",
   agentLatestPackage: (name: string) => `最新版本来源：npm ${name} 的 latest 标签`,
   agentOriginalInstaller: "无法可靠确定此安装的更新命令，请使用原安装方式更新。",

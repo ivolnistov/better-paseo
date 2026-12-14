@@ -9,6 +9,7 @@ import { lexBlockTokens } from "../lex";
 import type { VariantMetrics } from "./styles";
 import { CODE_HEADER_HEIGHT, codeBlockFirstLineCenter, looksLikeUnifiedDiff } from "../../syntax-highlight";
 import { tableFirstLineCenter } from "./table";
+import { parseFeishuDecision } from "./feishu-decision";
 import { codeLanguage, isTextFence } from "./text";
 import { codexBlockTokenizer, type CodexToken } from "../codex";
 import { fileRowFirstLineCenter, FOLLOWUP_HEIGHT, THREAD_NOTE_HEIGHT, WRITING_HEADER_HEIGHT } from "./codex-metrics";
@@ -38,7 +39,9 @@ export function firstLineSource(text: string, codexDirectives = true): string {
     const token = codexBlockTokenizer.call({} as TokenizerThis, prefix);
     if (token) return prefix.slice(0, token.raw.length);
   }
-  return text.length > 1024 ? text.slice(0, 1024) : text;
+  // A decision owns translation only once its entire payload and closing fence are valid.
+  const prefix = text.slice(0, 1024);
+  return /^ {0,3}(?:`{3,}|~{3,})[ \t]*feishu-decision[ \t]*$/m.test(prefix) ? text.slice(0, 16_384) : prefix;
 }
 
 /**
@@ -60,12 +63,27 @@ export function replyTranslationCard(token: Token): "card" | "writing" | null {
   if (token.type === "insight") return "card";
   if (token.type === "code") {
     const code = token as Tokens.Code;
+    if (parseFeishuDecision(code)) return "card";
     return isTextFence(codeLanguage(code.lang)) && !looksLikeUnifiedDiff(code.text.split("\n", 8)) ? "card" : null;
   }
   if (token.type !== "codex") return null;
   const codex = token as unknown as CodexToken;
   if (codex.kind === "writing") return "writing";
   return codex.kind === "review" && (codex.attrs.body ?? codex.body) ? "card" : null;
+}
+
+/**
+ * Block surfaces (cards, code fences, tables, quotes, rules, Codex boxes) that
+ * bleed across the reply translate gutter once below the translate button.
+ */
+export function bleedsReplyGutter(token: Token): boolean {
+  if (replyTranslationCard(token) === "card") return true;
+  if (token.type === "code" || token.type === "table" || token.type === "blockquote" || token.type === "hr") return true;
+  if (token.type === "codex") {
+    const codex = token as unknown as CodexToken;
+    return codex.kind === "review" || codex.kind === "template" || codex.kind === "citation";
+  }
+  return false;
 }
 
 /** Blocks without a translation action of their own can anchor the reply's action. */

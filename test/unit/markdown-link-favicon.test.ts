@@ -12,7 +12,10 @@ vi.mock("@getpaseo/plugin/client/ui", async () => {
   return { Icon: (props: object) => React.createElement("Icon", props), ScrollView: rn.ScrollView,
     Modal: rn.View, TextInput: rn.TextInput, useToast: () => ({ error() {} }) };
 });
-vi.mock("@getpaseo/plugin/client", () => ({ useSettings: () => ({ data: undefined }), useRpc: () => async () => null, usePaseo: () => null }));
+vi.mock("@getpaseo/plugin/client", () => ({
+  useSettings: () => ({ data: undefined }), useRpc: () => async () => null, usePaseo: () => null,
+  openExternalUrl: vi.fn(async () => {}),
+}));
 await import("./helpers/quiet-renderer");
 const { default: TestRenderer, act } = await import("react-test-renderer");
 const { PathContext } = await import("../../client/ui/path-text");
@@ -21,6 +24,7 @@ const { buildStyles, variantMetrics } = await import("../../client/components/ma
 const { buildThemeTokens } = await import("../../client/components/theme-tokens");
 const { linkHoverRule, ensureLinkHoverStyle } = await import("../../client/components/markdown/render/link-hover");
 const { Linking, Image } = await import("react-native");
+const { openExternalUrl } = await import("@getpaseo/plugin/client");
 const cache = await import("../../client/components/favicon-cache");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -110,6 +114,21 @@ describe("prose web links", () => {
     expect(flat(links(renderer)[0]!.props.style).opacity).toBeUndefined();
     expect(open).toHaveBeenCalledWith("https://example.com/docs");
     await act(async () => renderer.unmount());
+  });
+
+  it("hands a reply's Paseo deep link to the host opener without falling through", async () => {
+    os.__rnMockOS = "web";
+    const open = vi.spyOn(Linking, "openURL").mockResolvedValue(true);
+    vi.mocked(openExternalUrl).mockClear();
+    const url = "paseo://h/example-host/agent/example-agent";
+    const renderer = await render(`[Open agent](${url})`);
+    try {
+      await act(async () => { links(renderer)[0]!.props.onPress(); });
+      expect(openExternalUrl).toHaveBeenCalledExactlyOnceWith(url);
+      expect(open).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => renderer.unmount());
+    }
   });
 
   it("marks web links for the page's hover rule instead of holding hover state", async () => {
@@ -207,6 +226,27 @@ describe("prose web links", () => {
 describe("favicon cache", () => {
   const hostNodes = (renderer: ReturnType<typeof TestRenderer.create>, id: string) =>
     renderer.root.findAll((node) => typeof node.type === "string" && node.props.testID === id);
+
+  for (const platform of ["web", "android"]) {
+    it(`backs only loaded dark-mode favicons without moving the label on ${platform}`, async () => {
+      os.__rnMockOS = platform;
+      for (const isDark of [true, false]) {
+        cache.resetFaviconCache();
+        const renderer = await render("[site](https://example.com)", undefined, { ...context, tokens: { ...tokens, isDark } });
+        const plates = () => hostNodes(renderer, "favicon-plate");
+        expect(plates()).toHaveLength(0);
+        const image = hostNodes(renderer, "inline-favicon-image")[0]!;
+        await act(async () => image.props.onLoad());
+        expect(plates()).toHaveLength(isDark ? 1 : 0);
+        if (isDark) expect(flat(plates()[0]!.props.style)).toMatchObject({
+          backgroundColor: "#B4B8BD", borderRadius: 4, position: "absolute", left: -1, top: -1, width: 16, height: 16,
+        });
+        expect(flat(image.props.style)).toMatchObject({ width: 14, height: 14, opacity: 1 });
+        expect(flat(hostNodes(renderer, "inline-favicon")[0]!.props.style)).toMatchObject({ width: 19, height: 14 });
+        await act(async () => renderer.unmount());
+      }
+    });
+  }
 
   it("asks a failed host no more: later links show the link placeholder without an image", async () => {
     os.__rnMockOS = "web";

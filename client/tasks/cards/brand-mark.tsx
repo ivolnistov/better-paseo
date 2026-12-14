@@ -1,8 +1,10 @@
+import { HostProviderIcon } from "../../components/host-icons";
 import React from "react";
 import { View } from "react-native";
 import { normalizeProvider, ProviderLogo, providerBrand } from "../../components/provider-logo";
 import { mix } from "../../components/theme-tokens";
 import { contrastRatio, type TaskTokens } from "./tokens";
+import { hostForeground } from "../board/host-badges";
 
 export { contrastRatio };
 
@@ -44,30 +46,28 @@ export function PiMark(props: { size: number }) {
   );
 }
 
-/** Pi's mark has three colours; its pill stays neutral rather than taking one of them. */
-function multicolour(provider: string): boolean {
-  return normalizeProvider(provider) === "pi";
-}
-
 /** A coloured brand tints its pill with its hue; a monochrome or multicolour mark's pill is neutral. */
 export function brandTint(provider: string): string | null {
-  if (multicolour(provider)) return null;
+  const normalized = normalizeProvider(provider);
+  if (normalized === "pi" || normalized === "omp") return null;
   const brand = providerBrand(provider);
   return brand.monochrome ? null : brand.color;
 }
 
 /**
  * A provider's mark on a theme-following surface: Pi in its own three
- * colours; coloured brands keep their hue; monochrome marks (Codex, Oh My Pi,
+ * colours; coloured brands keep their hue; monochrome marks (Codex, OpenCode,
  * Cursor, Grok, Ollama, Paseo) take the theme's foreground, where their
  * configured near-white or indigo would vanish or mislead. With `mono`,
  * every mark is a silhouette in that one colour.
  */
-export function BrandMark(props: { provider: string; size: number; tokens: TaskTokens; mono?: string }) {
-  if (props.mono) return <ProviderLogo provider={props.provider} size={props.size} color={props.mono} />;
-  if (multicolour(props.provider)) return <PiMark size={props.size} />;
+export function BrandMark(props: { provider: string; size: number; tokens: TaskTokens; mono?: string; hostId?: string }) {
+  if (!props.mono && (props.provider === "pi" || (!HostProviderIcon && normalizeProvider(props.provider) === "pi"))) {
+    return <PiMark size={props.size} />;
+  }
   const brand = providerBrand(props.provider);
-  return <ProviderLogo provider={props.provider} size={props.size} color={brand.monochrome ? props.tokens.foreground : undefined} />;
+  const color = props.mono ?? (brand.monochrome ? props.tokens.foreground : undefined);
+  return <ProviderLogo byId provider={props.provider} hostId={props.hostId} size={props.size} color={color} />;
 }
 
 export interface AgentPillColors {
@@ -116,4 +116,22 @@ export function neutralPillColors(tokens: TaskTokens, icon: string = tokens.fore
 export function agentPillColors(tokens: TaskTokens, provider: string): AgentPillColors {
   const brand = brandTint(provider);
   return brand ? tintedPillColors(tokens, brand) : neutralPillColors(tokens);
+}
+
+/**
+ * A host pill's colours in the host's Paseo colour: its ink (Paseo's
+ * `identityForeground`) on a tint of it, as Paseo tints a badge ground.
+ * Null for a host with no colour ("none"): the pill is neutral grey.
+ */
+export function hostPillColors(tokens: TaskTokens, color: string): AgentPillColors | null {
+  const ink = hostForeground(color, tokens.isDark);
+  if (!ink) return null;
+  const background = mix(tokens.card.background, ink, tokens.isDark ? 0.16 : 0.12);
+  let toward = 0;
+  let text = ink;
+  while (contrastRatio(text, background) < 4.5 && toward < 1) {
+    toward = Math.min(1, toward + 0.05);
+    text = mix(ink, tokens.foreground, toward);
+  }
+  return { background, text, icon: ink };
 }
