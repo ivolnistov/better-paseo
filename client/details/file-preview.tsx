@@ -21,8 +21,7 @@ import { getTextFile, loadTextFile, useTextFile, type TextFileReply } from "./te
 import { loadPdfFile, usePdfFile } from "./pdf-file-store";
 import { hostDocumentFrame, hostHtmlFrame, isPdfFilePanelRegistered, resolveUseFileUrl, usePdfBlobUrl, wrapSvgHtml } from "./host-frames";
 import type { RenderContext } from "../components/markdown/render/context";
-import { resolveLocalLink } from "../components/markdown/render/local-path";
-import { fileLocation } from "../paths/file-location";
+import { fileLocation, resolveLocalLink } from "../components/markdown/render/local-path";
 import { MarkdownView } from "../components/markdown/markdown-view";
 import { DetailsBodyScrolledContext, HoverPreviewBody, HoverPreviewHeader, PreviewActionsContext, PreviewChromeContext, usePanelWrap, type PreviewActions } from "../ui/hover-preview";
 import { TextZoomContext, zoomTokens, useZoomedTokens } from "../ui/text-zoom";

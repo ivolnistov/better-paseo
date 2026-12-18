@@ -51,11 +51,8 @@ describe("standard work card fold", () => {
     expect(rows(edit, { ...FOLDING, chatEnabled: false })).toBe(1);
   });
 
-  it.each([
-    { fileOpeningMode: "paseo" },
-    { nativeBlockLanguages: ["^drawio$"] },
-  ] satisfies Partial<EnhancerPreferences>[])("keeps edits and writes when replies can leave the plugin (%o)", (setting) => {
-    const preferences = { ...FOLDING, ...setting };
+  it("keeps edits and writes when replies can leave the plugin", () => {
+    const preferences = { ...FOLDING, nativeBlockLanguages: ["^drawio$"] };
     expect(standardFoldActive(preferences)).toBe(false);
     for (const item of [edit, write]) {
       expect(rows(item, preferences)).toBe(1);

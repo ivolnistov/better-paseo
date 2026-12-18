@@ -44,12 +44,12 @@ export function foldedFilePath(item: FoldInput): string | undefined {
 
 export type StandardFoldPreferences = Pick<EnhancerPreferences,
   "chatEnabled" | "timelineLevel" | "assistantMarkdown"> &
-  Partial<Pick<EnhancerPreferences, "fileOpeningMode" | "nativeBlockLanguages">>;
+  Partial<Pick<EnhancerPreferences, "nativeBlockLanguages">>;
 
 /** The tool transformer cannot see its turn's reply, so keep edit rows when a setting can hand off the work card's anchor. */
 export function standardFoldActive(preferences: StandardFoldPreferences): boolean {
   return preferences.chatEnabled && preferences.timelineLevel === "standard" &&
-    preferences.assistantMarkdown && preferences.fileOpeningMode !== "paseo" &&
+    preferences.assistantMarkdown &&
     (preferences.nativeBlockLanguages?.length ?? 0) === 0;
 }
 

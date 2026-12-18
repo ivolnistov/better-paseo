@@ -62,10 +62,9 @@ export function LocalLink({
       selectable
       accessibilityRole="link"
       accessibilityLabel={absolutePath}
-      accessibilityHint={context.openFile || (!preferBrowser && preview) ? "Opens in Paseo" : htmlLink ? "Opens in the default browser" : touchFirst ? "Copies the link text" : !reveal ? "Copies the path" : "Opens or reveals the path"}
+      accessibilityHint={!preferBrowser && preview ? "Opens in Paseo" : htmlLink ? "Opens in the default browser" : touchFirst ? "Copies the link text" : !reveal ? "Copies the path" : "Opens or reveals the path"}
       onPress={() => {
         const copyLabel = () => void copy(label, { feedback: "toast" });
-        if (context.openFile?.(path)) return;
         const openInBrowser = () => {
           void openPath({ path: absolutePath, cwd: pathContext.cwd ?? "", browser: true })
             .then((result) => {

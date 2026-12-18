@@ -52,15 +52,6 @@ describe("preferences v2 defaults", () => {
     // The accent presets still offer all three.
     expect(parsePreferences({ accent: "rose", inlineCodeColor: "ghostty" })).toMatchObject({ accent: "rose", inlineCodeColor: "midnight" });
   });
-  it("defaults old or unknown file-opening choices to Better Paseo", () => {
-    expect(DEFAULT_PREFERENCES.fileOpeningMode).toBe("better-paseo");
-    const { fileOpeningMode: _mode, ...older } = storedPart(DEFAULT_PREFERENCES);
-    expect(parsePreferences(older).fileOpeningMode).toBe("better-paseo");
-    for (const fileOpeningMode of [undefined, null, "unknown", 1]) {
-      expect(preferencesSchema.parse({ fileOpeningMode }).fileOpeningMode).toBe("better-paseo");
-    }
-    expect(parsePreferences({ fileOpeningMode: "paseo" }).fileOpeningMode).toBe("paseo");
-  });
   it("starts with no native block patterns and preserves stored lists", () => {
     expect(DEFAULT_PREFERENCES.nativeBlockLanguages).toEqual([]);
     expect(parsePreferences({}).nativeBlockLanguages).toEqual([]);
@@ -320,19 +311,6 @@ describe("daemon-backed store (S5 fix round 1)", () => {
     expect(persist).toHaveBeenLastCalledWith(expect.objectContaining({ detailsZoomPercent: 130 }));
     mod.resetEnhancerPreferences();
     expect(mod.getEnhancerPreferences().detailsZoomPercent).toBe(100);
-  });
-  it("persists the file-opening mode, applies host changes and resets the default", async () => {
-    const { mod, local } = await freshModule();
-    const persist = vi.fn();
-    mod.setPreferencePersister(persist);
-    mod.updateEnhancerPreferences({ fileOpeningMode: "paseo" });
-    expect(persist).toHaveBeenLastCalledWith(expect.objectContaining({ fileOpeningMode: "paseo" }));
-    expect(readStoredPreferences(local).fileOpeningMode).toBe("paseo");
-    mod.applyStoredPreferences({ ...storedPart(DEFAULT_PREFERENCES), fileOpeningMode: "better-paseo" });
-    expect(mod.getEnhancerPreferences().fileOpeningMode).toBe("better-paseo");
-    mod.updateEnhancerPreferences({ fileOpeningMode: "paseo" });
-    mod.resetEnhancerPreferences();
-    expect(mod.getEnhancerPreferences().fileOpeningMode).toBe("better-paseo");
   });
   it("persists native block lists, applies host changes and resets the default", async () => {
     const { mod, local } = await freshModule();

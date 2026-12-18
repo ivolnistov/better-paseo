@@ -25,8 +25,6 @@ import { standardFoldActive } from "./client/tools/standard-fold";
 import { transformNotification } from "./client/notice-transform";
 import { agentMessageSchema } from "./client/tools/agent-message";
 import { assistantRows, hasBrowserPromptFence, hasUiFence } from "./client/assistant-transform";
-import { assistantNeedsNativeFiles } from "./client/assistant-native-files";
-import { workspaceFileOpener } from "./client/workspace-file-opener";
 import { assistantNeedsNativeBlocks } from "./client/assistant-native-blocks";
 import { externalHistoryRows } from "./client/external-history";
 import { embeddedFontsRpc } from "./shared/font-rpc";
@@ -55,7 +53,6 @@ function toJsonValue(value: unknown): JsonValue {
 
 export default function contribute(hostContext: PluginClientContext) {
   const { client, stop: stopLog } = startPerformanceLog(hostContext);
-  const openWorkspaceFile = workspaceFileOpener(hostContext);
   loadMark("contribute.start");
   // The daemon's preferences, asked for before anything else: iOS and Android
   // have no local copy, and a row's settings hook would ask only once rows
@@ -255,7 +252,7 @@ export default function contribute(hostContext: PluginClientContext) {
   const removeAssistantTransformer = followPreference(
     (preferences) => !preferences.assistantMarkdown ? "host" : preferences.liveUiReplies ? "live-ui" : "markdown",
     () =>
-      followPreference("fileOpeningMode", () => followPreference("nativeBlockLanguages", () => addChatTransformer({
+      followPreference("nativeBlockLanguages", () => addChatTransformer({
         id: "omp-enhanced-assistant",
         query: { itemType: "assistant_message" },
         transform({ item, phase }) {
@@ -269,8 +266,7 @@ export default function contribute(hostContext: PluginClientContext) {
           // Imported tool output is source, not prose. Keep its specialized
           // cards unless an actual prose row needs the host renderer.
           const needsNative = (text: string) =>
-            assistantNeedsNativeBlocks(text, preferences.nativeBlockLanguages) ||
-            (!openWorkspaceFile && preferences.fileOpeningMode === "paseo" && assistantNeedsNativeFiles(text));
+            assistantNeedsNativeBlocks(text, preferences.nativeBlockLanguages);
           const nativeReply = imported
             ? imported.some((row) => {
               const data = row.data;
@@ -282,7 +278,7 @@ export default function contribute(hostContext: PluginClientContext) {
           if (nativeReply) return undefined;
           return { items: imported ?? assistantRows(item.text, phase) };
         },
-      }))),
+      })),
   );
 
   const removeAssistantRenderer = client.addTimelineRenderer({
@@ -291,7 +287,7 @@ export default function contribute(hostContext: PluginClientContext) {
     schema: z.object({ text: z.string(), phase: z.string().optional(),
       blockIndex: z.number().int().nonnegative().optional(), messageText: z.string().optional(),
       listContinuation: z.boolean().optional(), imagePaths: z.array(z.string()).optional() }),
-    Component: (props) => <LiveAssistantRenderer {...props} openWorkspaceFile={openWorkspaceFile} />,
+    Component: LiveAssistantRenderer,
   });
 
   // A host notice — the ⓘ row a finished background job produces — is the

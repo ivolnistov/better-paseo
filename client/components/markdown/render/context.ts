@@ -37,7 +37,6 @@ export interface RenderContext {
    */
   links?: LinkServices;
   imagePaths?: readonly string[];
-  openFile?: (path: string) => boolean;
   /** Press on a path in the prose; absent: `PathText` falls back to its context. */
   onRevealPath?: (path: string, onMissing?: () => void) => void;
 }

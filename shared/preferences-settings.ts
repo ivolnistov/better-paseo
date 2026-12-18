@@ -181,7 +181,6 @@ export const preferencesSchema = z.preprocess((raw) => migrateDetailsZoom(migrat
   liveUiReplies: flag(true),
   nativeBlockLanguages: z.array(z.string()).catch([]),
   showReplyFooter: flag(true),
-  fileOpeningMode: z.enum(["better-paseo", "paseo"]).catch("better-paseo"),
   passThroughTools: z.string().trim().max(PASS_THROUGH_TOOLS_MAX_LENGTH).catch(""),
   googleFavicons: flag(false),
   linkTitles: flag(true),

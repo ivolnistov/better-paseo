@@ -3,7 +3,6 @@ import { isNetworkOrDevicePath } from "../../../../shared/network-path";
 import { previewsAsText } from "../../../../shared/text-file-rpc";
 import { isImagePath } from "../../../image-file";
 import { normalizePath } from "../../../paths/format-path";
-import { fileLocation, splitFileLocation } from "../../../paths/file-location";
 import { lexBlock } from "../lex";
 
 /** Resolve a Markdown destination without stripping characters that may belong to its filename. */
@@ -14,6 +13,18 @@ export function resolveLocalLink(path: string, cwd?: string): string {
   return normalizePath(`${cwd}/${path}`);
 }
 
+/** Paseo locates lines, not columns. An invalid range can still preview the whole file. */
+export function fileLocation(target: string): { path: string; lines?: { lineStart: number; lineEnd?: number } } {
+  const match = /#L(\d+)(?:C\d+)?(?:-L?(\d+)(?:C\d+)?)?$/i.exec(target) ?? /:(\d+)(?::\d+)?(?:-(\d+))?$/.exec(target);
+  if (!match) return { path: target };
+  const path = target.slice(0, match.index);
+  const lineStart = Number(match[1]);
+  const lineEnd = match[2] === undefined ? undefined : Number(match[2]);
+  if (!Number.isSafeInteger(lineStart) || lineStart < 1) return { path };
+  if (lineEnd !== undefined && (!Number.isSafeInteger(lineEnd) || lineEnd < lineStart)) return { path };
+  return { path, lines: { lineStart, lineEnd } };
+}
+
 /**
  * The filesystem path a link points at, or null for a web or mail address.
  *
@@ -22,7 +33,7 @@ export function resolveLocalLink(path: string, cwd?: string): string {
  * home-relative or relative path is taken as written, percent escapes
  * decoded.
  */
-export function localPath(href: string, nativeFileLinks = false): string | null {
+export function localPath(href: string): string | null {
   const trimmed = href.trim();
   if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("?")) return null;
   if (isNetworkOrDevicePath(trimmed)) return null;
@@ -41,11 +52,7 @@ export function localPath(href: string, nativeFileLinks = false): string | null 
     if (name !== path && !name.includes(":") && previewsAsText(name)) return path;
   }
   const windowsDrive = /^[A-Za-z]:[\\/]/.test(trimmed);
-  if (!windowsDrive && /^[A-Za-z][A-Za-z0-9+.-]*:/.test(trimmed)) {
-    const name = splitFileLocation(trimmed).path;
-    if (!nativeFileLinks || name === trimmed || !/^[A-Za-z][A-Za-z0-9+.-]*\.[A-Za-z0-9]+$/.test(name)) return null;
-  }
-  if (nativeFileLinks) return path;
+  if (!windowsDrive && /^[A-Za-z][A-Za-z0-9+.-]*:/.test(trimmed)) return null;
   // A word with no separator and no extension ("here") is not a file.
   return /[\\/]/.test(path) || /\.[A-Za-z0-9]+$/.test(path) ? path : null;
 }

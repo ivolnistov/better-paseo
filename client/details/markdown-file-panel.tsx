@@ -1,8 +1,8 @@
 import React, { useMemo, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { MarkdownView } from "../components/markdown/markdown-view";
+import { fileLocation } from "../components/markdown/render/local-path";
 import { selectionColorProps } from "../components/text-selection";
-import { fileLocation } from "../paths/file-location";
 import { PathContext, type PathContextValue } from "../ui/path-context";
 import { folderOf, useFileLayout } from "./file-preview";
 import { MARKDOWN_EXTENSIONS } from "../../shared/text-file-rpc";

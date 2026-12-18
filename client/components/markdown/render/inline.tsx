@@ -5,7 +5,6 @@ import type { Token, Tokens } from "../../../vendor/marked";
 import { openLink } from "../../open-link";
 import { PathText } from "../../../ui/path-text";
 import { useFilePreview } from "../../../details/file-preview";
-import { splitFileLocation } from "../../../paths/file-location";
 import { CHAR_RATIO_DIGIT, CHAR_RATIO_MONO, CODE_CHIP_PADDING, MENTION_CHIP_PADDING } from "./styles";
 import type { RenderContext } from "./context";
 import { codeSurface } from "../../host-font-escape";
@@ -38,7 +37,6 @@ export function renderInline(
   keyPrefix: string,
   /** Inside a heading or `strong`: a code span keeps the bold weight. */
   inBold = false,
-  inNativeLinkLabel = false,
 ): React.ReactNode[] {
   const runs = normalizeMentionInlineBreaks(tokens);
   if (!runs) return [];
@@ -84,7 +82,7 @@ export function renderInline(
       case "text":
         // A list item's text token wraps its own inline run.
         if (token.tokens && token.tokens.length > 0) {
-          out.push(...renderInline(token.tokens, context, key, inBold, inNativeLinkLabel));
+          out.push(...renderInline(token.tokens, context, key, inBold));
         } else {
           out.push(context.renderText ? context.renderText(softBreaks(decodeEntities(token.text))) : softBreaks(decodeEntities(token.text)));
         }
@@ -100,8 +98,7 @@ export function renderInline(
         out.push(context.renderText ? context.renderText(token.raw) : token.raw);
         return;
       case "codespan": {
-        if (!inNativeLinkLabel && (isPathLike(token.text) ||
-          (context.openFile && isPathLike(splitFileLocation(token.text).path)))) {
+        if (isPathLike(token.text)) {
           const pathStyle: TextStyle = { ...codeStyle, color: context.tokens.codePath, fontWeight: "700" };
           if (context.renderText) {
             out.push(<LocalLink key={key} path={token.text} context={context}><ProseSpan style={pathStyle}>{context.renderText(token.text)}</ProseSpan></LocalLink>);
@@ -120,28 +117,28 @@ export function renderInline(
       case "strong":
         out.push(
           <ProseSpan key={key} selectable style={styles.strong}>
-            {renderInline(token.tokens, context, key, true, inNativeLinkLabel)}
+            {renderInline(token.tokens, context, key, true)}
           </ProseSpan>,
         );
         return;
       case "em":
         out.push(
           <ProseSpan key={key} selectable style={styles.emphasis}>
-            {renderInline(token.tokens, context, key, inBold, inNativeLinkLabel)}
+            {renderInline(token.tokens, context, key, inBold)}
           </ProseSpan>,
         );
         return;
       case "del":
         out.push(
           <ProseSpan key={key} selectable style={styles.strike}>
-            {renderInline(token.tokens, context, key, inBold, inNativeLinkLabel)}
+            {renderInline(token.tokens, context, key, inBold)}
           </ProseSpan>,
         );
         return;
       case "link": {
         // A code path in a link's label must not replace its destination on hover.
-        const children = renderInline(token.tokens, { ...context, links: undefined }, key, inBold, !!context.openFile);
-        const local = localPath(token.href, !!context.openFile);
+        const children = renderInline(token.tokens, { ...context, links: undefined }, key, inBold);
+        const local = localPath(token.href);
         const spacing = inlineLinkSpacing(runs[index - 1], runs[index + 1], context.metrics.bodySize);
         out.push(
           local !== null ? (
@@ -187,11 +184,8 @@ export function renderInline(
 /** A path in inline code: a text file opens in the details panel, as a file link does. */
 function CodePath({ path, context, style }: { path: string; context: RenderContext; style: TextStyle }) {
   const preview = useFilePreview(context);
-  const open = context.openFile
-    ? (absolutePath: string, onMissing?: () => void) => context.openFile?.(path) || preview?.(absolutePath, onMissing) === true
-    : preview ?? undefined;
   return <PathText path={path} tokens={context.tokens} verbatim inline
-    linkCardPane={context.links?.pane} onReveal={context.onRevealPath} onOpen={open} style={style} />;
+    linkCardPane={context.links?.pane} onReveal={context.onRevealPath} onOpen={preview ?? undefined} style={style} />;
 }
 
 function inlineLinkSpacing(before: Token | undefined, after: Token | undefined, bodySize: number): TextStyle | undefined {
