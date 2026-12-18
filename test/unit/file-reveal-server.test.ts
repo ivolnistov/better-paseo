@@ -7,6 +7,7 @@ import { PassThrough } from "node:stream";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { revealPathRpc } from "../../shared/file-rpc";
+import { findInWorkspace } from "../../server/beside-path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { spawn, editorCommand, settings, home, EditorUnavailableError } = vi.hoisted(() => ({
@@ -655,6 +656,40 @@ describe("automatic file.image and file.stat stay within the current workspace",
     expect(escaped.error).toBeTruthy();
   });
 
+  it("reads a verified user upload across pages and refuses unrelated, altered or redirected files", async () => {
+    const image = await revealHandler("file.image");
+    const home = join(root, "uploads-home");
+    const dir = join(home, "uploads", "upload_01234567-0123-4123-8123-0123456789ab");
+    const path = join(dir, "a b.png");
+    await mkdir(dir, { recursive: true });
+    await writeFile(path, PNG_1PX);
+    const text = "[图片 1]\nUploaded file: a b.png\nPath: " + path + "\nMIME: image/png\nSize: " + PNG_1PX.length + " bytes";
+    let type = "user_message";
+    const refetch = async ({ cursor }: { cursor?: unknown }) => cursor
+      ? { entries: [{ item: { type, text } }], hasOlder: false }
+      : { entries: [], hasNewer: true, hasOlder: true, startCursor: { epoch: "a", seq: 2 } };
+    const context = { paseo: { agents: { ref: () => ({
+      refresh: async () => ({ agent: { cwd: workspaceA } }), timeline: { refetch },
+    }) } } };
+    const read = (cwd = workspaceA) => image({ cwd, agentId: "a", path }, context);
+    vi.stubEnv("PASEO_HOME", home);
+    try {
+      await expect(read()).resolves.toMatchObject({ dataUri: "data:image/png;base64," + PNG_1PX.toString("base64") });
+      await expect(read(workspaceB)).resolves.toMatchObject({ dataUri: null });
+      type = "assistant_message";
+      await expect(read()).resolves.toMatchObject({ dataUri: null });
+      type = "user_message";
+      await writeFile(path, Buffer.alloc(PNG_1PX.length));
+      await expect(read()).resolves.toMatchObject({ dataUri: null });
+      await rm(path);
+      await expect(read()).resolves.toMatchObject({ dataUri: null });
+      await symlink(join(workspaceA, "shots", "inside.png"), path);
+      await expect(read()).resolves.toMatchObject({ dataUri: null });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("imports only the chosen image and pins it to its agent and reply after replacement or removal", async () => {
     const image = await revealHandler("file.image");
     const context = { paseo: { agents: { ref: () => ({ refresh: async () => ({ agent: { cwd: workspaceA, provider: "test" } }) }) } } };
@@ -837,6 +872,196 @@ describe("automatic file.image and file.stat stay within the current workspace",
       await expect(read({ cwd: workspaceA, path, workspaceDirectory })).resolves.toMatchObject({
         path, text: "secret\n", inWorkspace: false, error: null,
       });
+    }
+  });
+
+  it("resolves a unique bare filename or nested suffix inside the workspace and refuses ambiguous or ignored matches", async () => {
+    const read = await revealHandler("file.text");
+    const ws = await mkdtemp(join(tmpdir(), "bp-ws-suffix-"));
+    try {
+      const nested = join(ws, "client", "components", "markdown", "blocks.ts");
+      const dupA = join(ws, "packages", "a", "dup.ts");
+      const dupB = join(ws, "packages", "b", "dup.ts");
+      const ignored = join(ws, "node_modules", "pkg", "only-in-deps.ts");
+      const hidden = join(ws, ".hidden-dir", "secret-config.ts");
+      const worktreeDup = join(ws, ".worktrees", "other", "client", "components", "markdown", "blocks.ts");
+      await mkdir(join(ws, "client", "components", "markdown"), { recursive: true });
+      await mkdir(join(ws, "packages", "a"), { recursive: true });
+      await mkdir(join(ws, "packages", "b"), { recursive: true });
+      await mkdir(join(ws, "node_modules", "pkg"), { recursive: true });
+      await mkdir(join(ws, ".hidden-dir"), { recursive: true });
+      await mkdir(join(ws, ".worktrees", "other", "client", "components", "markdown"), { recursive: true });
+      await writeFile(nested, "export const blocks = 1;\n");
+      await writeFile(worktreeDup, "export const blocks = 2;\n");
+      await writeFile(dupA, "export const a = 1;\n");
+      await writeFile(dupB, "export const b = 2;\n");
+      await writeFile(ignored, "export const dep = 1;\n");
+      await writeFile(hidden, "export const hidden = 1;\n");
+
+      // Bare filename finds the unique match while skipping .worktrees copies.
+      await expect(read({ cwd: ws, path: join(ws, "blocks.ts"), workspaceDirectory: ws })).resolves.toMatchObject({
+        path: nested, text: "export const blocks = 1;\n", inWorkspace: true, error: null,
+      });
+      // Partial suffix narrows a unique match too.
+      await expect(read({ cwd: ws, path: join(ws, "markdown", "blocks.ts"), workspaceDirectory: ws })).resolves.toMatchObject({
+        path: nested, text: "export const blocks = 1;\n", inWorkspace: true, error: null,
+      });
+      // Ambiguous bare filename refuses to guess and reports ambiguous; adding parent directory disambiguates.
+      await expect(read({ cwd: ws, path: join(ws, "dup.ts"), workspaceDirectory: ws })).resolves.toMatchObject({
+        errorKind: "ambiguous",
+      });
+      await expect(read({ cwd: ws, path: join(ws, "b", "dup.ts"), workspaceDirectory: ws })).resolves.toMatchObject({
+        path: dupB, text: "export const b = 2;\n", inWorkspace: true, error: null,
+      });
+      // Ignored dependency and hidden directories stay excluded unless hidden segment is named.
+      await expect(read({ cwd: ws, path: join(ws, "only-in-deps.ts"), workspaceDirectory: ws })).resolves.toMatchObject({
+        errorKind: "missing",
+      });
+      await expect(read({ cwd: ws, path: join(ws, "secret-config.ts"), workspaceDirectory: ws })).resolves.toMatchObject({
+        errorKind: "missing",
+      });
+      await expect(read({ cwd: ws, path: join(ws, ".hidden-dir", "secret-config.ts"), workspaceDirectory: ws })).resolves.toMatchObject({
+        path: hidden, text: "export const hidden = 1;\n", inWorkspace: true, error: null,
+      });
+      // Nested build/ source directory is NOT skipped (only depth-0 build output is skipped).
+      const nestedBuild = join(ws, "scripts", "build", "helper.ts");
+      await mkdir(join(ws, "scripts", "build"), { recursive: true });
+      await writeFile(nestedBuild, "export const helper = 1;\n");
+      await expect(read({ cwd: ws, path: join(ws, "helper.ts"), workspaceDirectory: ws })).resolves.toMatchObject({
+        path: nestedBuild, text: "export const helper = 1;\n", inWorkspace: true, error: null,
+      });
+      // Top-level build/ is skipped for bare names, but explicit build/ suffix still resolves.
+      const topBuild = join(ws, "build", "bundle-info.ts");
+      await mkdir(join(ws, "build"), { recursive: true });
+      await writeFile(topBuild, "export const built = 1;\n");
+      await expect(read({ cwd: ws, path: join(ws, "bundle-info.ts"), workspaceDirectory: ws })).resolves.toMatchObject({
+        errorKind: "missing",
+      });
+      await expect(read({ cwd: ws, path: join(ws, "build", "bundle-info.ts"), workspaceDirectory: ws })).resolves.toMatchObject({
+        path: topBuild, text: "export const built = 1;\n", inWorkspace: true, error: null,
+      });
+      // When directory cap or depth cap truncates the walk before exhausting the workspace, refuse to guess.
+      await expect(findInWorkspace(join(ws, "blocks.ts"), ws, root, ws, { maxDirs: 2 })).resolves.toEqual({ kind: "none" });
+      await expect(findInWorkspace(join(ws, "helper.ts"), ws, root, ws, { maxDepth: 2 })).resolves.toEqual({ kind: "none" });
+      // Symlinked file pointing outside workspace is ignored by recursive suffix search.
+      const outsideLink = join(ws, "client", "outside-link.ts");
+      await symlink(join(outsideDir, "secret.txt"), outsideLink);
+      await expect(read({ cwd: ws, path: join(ws, "outside-link.ts"), workspaceDirectory: ws })).resolves.toMatchObject({
+        errorKind: "missing",
+      });
+      // Without workspaceDirectory, recursive workspace search does not run.
+      await expect(read({ cwd: ws, path: join(ws, "blocks.ts") })).resolves.toMatchObject({
+        errorKind: "missing",
+      });
+      // skipContentInWorkspace skips reading text body (even for >1 MB files) when inside workspace.
+      const largeLog = join(ws, "client", "big.log");
+      await writeFile(largeLog, "x".repeat(1024 * 1024 + 16));
+      await expect(read({ cwd: ws, path: largeLog, workspaceDirectory: ws, skipContentInWorkspace: true })).resolves.toMatchObject({
+        path: largeLog, inWorkspace: true, text: null, error: null,
+      });
+      // Missing path outside cwd does not trigger workspace search.
+      await expect(read({ cwd: ws, path: join(tmpdir(), "blocks.ts"), workspaceDirectory: ws })).resolves.toMatchObject({
+        errorKind: "missing",
+      });
+    } finally {
+      await rm(ws, { recursive: true, force: true });
+    }
+  });
+
+  it("finds tracked files in a multi-repo workspace beyond the walk's caps", async () => {
+    const { execFileSync } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    const ws = await realpath(await mkdtemp(join(tmpdir(), "bp-ws-repos-")));
+    const git = (dir: string, ...args: string[]) => execFileSync("git", ["-C", dir, ...args], { stdio: "ignore" });
+    try {
+      const deep = join(ws, "server", "src", "main", "java", "com", "acme", "job", "ShippingTask.java");
+      const grouped = join(ws, "group", "client", "lib", "Widget.kt");
+      const dupA = join(ws, "server", "src", "Config.java");
+      const dupB = join(ws, "group", "client", "Config.java");
+      const deleted = join(ws, "server", "src", "Gone.java");
+      const untracked = join(ws, "server", "notes", "Untracked.java");
+      const worktreeCopy = join(ws, "server", ".worktrees", "hotfix", "ShippingTask.java");
+      for (const file of [deep, grouped, dupA, dupB, deleted, untracked, worktreeCopy]) {
+        await mkdir(join(file, ".."), { recursive: true });
+        await writeFile(file, "class X {}\n");
+      }
+      git(join(ws, "server"), "init", "-q");
+      git(join(ws, "server"), "add", "src");
+      // A stuck fsmonitor (as on a machine with core.fsmonitor=true) must not hold the lookup.
+      const stuckMonitor = join(ws, "stuck-fsmonitor.sh");
+      await writeFile(stuckMonitor, "#!/bin/sh\nsleep 10\n");
+      await chmod(stuckMonitor, 0o755);
+      git(join(ws, "server"), "config", "core.fsmonitor", stuckMonitor);
+      git(join(ws, "group", "client"), "init", "-q");
+      git(join(ws, "group", "client"), "add", ".");
+      await rm(deleted);
+      const tight = { maxDirs: 1 };
+      const started = Date.now();
+      // Repositories below the workspace answer from their index, so the walk's caps do not apply.
+      await expect(findInWorkspace(join(ws, "ShippingTask.java"), ws, "/nonexistent-home", ws, tight)).resolves.toEqual({ kind: "found", path: deep });
+      await expect(findInWorkspace(join(ws, "Widget.kt"), ws, "/nonexistent-home", ws, tight)).resolves.toEqual({ kind: "found", path: grouped });
+      await expect(findInWorkspace(join(ws, "job", "ShippingTask.java"), ws, "/nonexistent-home", ws, tight)).resolves.toEqual({ kind: "found", path: deep });
+      expect(Date.now() - started).toBeLessThan(2_000);
+      // The walk alone gives up on the same workspace.
+      await expect(findInWorkspace(join(ws, "ShippingTask.java"), ws, "/nonexistent-home", ws, { ...tight, git: false })).resolves.toEqual({ kind: "none" });
+      // The same name tracked in two repositories is a guess, not a match.
+      await expect(findInWorkspace(join(ws, "Config.java"), ws, "/nonexistent-home", ws, tight)).resolves.toEqual({ kind: "ambiguous" });
+      await expect(findInWorkspace(join(ws, "client", "Config.java"), ws, "/nonexistent-home", ws, tight)).resolves.toEqual({ kind: "found", path: dupB });
+      // A tracked file deleted from the working tree is not a match.
+      await expect(findInWorkspace(join(ws, "Gone.java"), ws, "/nonexistent-home", ws)).resolves.toEqual({ kind: "none" });
+      // Untracked files still come from the walk.
+      await expect(findInWorkspace(join(ws, "Untracked.java"), ws, "/nonexistent-home", ws)).resolves.toEqual({ kind: "found", path: untracked });
+    } finally {
+      await rm(ws, { recursive: true, force: true });
+    }
+  });
+
+  it("handles file.pdf for both workspace locate and outside-workspace base64 preview", async () => {
+    const readPdf = await revealHandler("file.pdf");
+    const ws = await mkdtemp(join(tmpdir(), "bp-pdf-"));
+    try {
+      const pdfBytes = Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n");
+      const inWs = join(ws, "docs", "spec.pdf");
+      const outsidePdf = join(outsideDir, "report.pdf");
+      await mkdir(join(ws, "docs"), { recursive: true });
+      await writeFile(inWs, pdfBytes);
+      await writeFile(outsidePdf, pdfBytes);
+
+      // Inside workspace with skipContentInWorkspace returns path + inWorkspace without base64.
+      await expect(readPdf({ cwd: ws, path: join(ws, "spec.pdf"), workspaceDirectory: ws, skipContentInWorkspace: true })).resolves.toMatchObject({
+        path: inWs, inWorkspace: true, base64: null, error: null,
+      });
+      // metadataOnly skips reading base64 even outside workspace (used on clients without DocumentFrame).
+      await expect(readPdf({ cwd: ws, path: outsidePdf, workspaceDirectory: ws, metadataOnly: true })).resolves.toMatchObject({
+        path: outsidePdf, inWorkspace: false, base64: null, error: null,
+      });
+      // Outside workspace returns base64 payload for DocumentFrame preview.
+      await expect(readPdf({ cwd: ws, path: outsidePdf, workspaceDirectory: ws, skipContentInWorkspace: true })).resolves.toMatchObject({
+        path: outsidePdf, inWorkspace: false, base64: pdfBytes.toString("base64"), error: null,
+      });
+      // Refuses non-PDF extension in both full read and metadataOnly modes.
+      await expect(readPdf({ cwd: ws, path: join(outsideDir, "secret.txt") })).resolves.toMatchObject({
+        errorKind: "unsupported",
+      });
+      await expect(readPdf({ cwd: ws, path: join(outsideDir, "secret.txt"), metadataOnly: true })).resolves.toMatchObject({
+        errorKind: "unsupported",
+      });
+    } finally {
+      await rm(ws, { recursive: true, force: true });
+    }
+  });
+
+  it("locates workspace-only files without reading their contents or following links out", async () => {
+    const read = await revealHandler("file.text");
+    const input = { cwd: workspaceA, workspaceDirectory: workspaceA, skipContentInWorkspace: true };
+    const image = join(workspaceA, "shots", "inside.png");
+    const source = join(workspaceA, "app.jsonc");
+    await writeFile(source, "{}");
+    for (const path of [image, source]) {
+      await expect(read({ ...input, path })).resolves.toMatchObject({ path, inWorkspace: true, text: null, error: null });
+      await expect(read({ ...input, path, skipContentInWorkspace: false })).resolves.toMatchObject({ text: null, errorKind: "unsupported" });
+    }
+    for (const path of [join(workspaceA, "shots", "escape.png"), join(outsideDir, "secret.png")]) {
+      await expect(read({ ...input, path })).resolves.toMatchObject({ inWorkspace: false, text: null, errorKind: "unsupported" });
     }
   });
 

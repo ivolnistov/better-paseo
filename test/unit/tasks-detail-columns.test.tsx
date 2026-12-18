@@ -69,6 +69,7 @@ afterEach(async () => {
   await act(async () => renderer?.unmount());
   renderer = undefined;
   motion.reduced = false;
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -225,6 +226,17 @@ describe("details columns", () => {
       ["session-1", "user_message", "Follow-up"],
       ["session-1", "assistant_message", "Reply"],
     ]);
+  });
+
+  it("translates only the user's words of a Feishu bridge message", async () => {
+    const base = props(false);
+    const bridged = "把绑定清掉\n\n---\n飞书桥接规则：\n- 生产写入先只读核对。";
+    const messages = {
+      firstPrompt: { prompt: { state: "ready" as const, text: bridged }, load() {} },
+      lastMessage: { prompt: { state: "ready" as const, text: "[完成] 好的" }, load() {} },
+    };
+    await act(async () => { renderer = TestRenderer.create(<TaskDetailCards {...base} {...messages} translationAgentId="session-1" columns={false} tabs />); });
+    expect(renderer!.root.findAllByType(InlineTranslation).map((node) => node.props.text)).toEqual(["把绑定清掉", "[完成] 好的"]);
   });
 
   it.each([["zh", "基本信息", "消息"], ["en", "Info", "Messages"]] as const)("keeps %s tab labels unchanged when search matches both pages", async (language, info, messages) => {
@@ -563,6 +575,53 @@ describe("details columns", () => {
     expect(root.findAllByProps({ testID: "detail-chat-open" })).toHaveLength(0);
   });
 
+  it.each([false, true])("keeps the opening sidebar at the message end until the reader scrolls (scrollHeader=%s)", async (scrollHeader) => {
+    vi.useFakeTimers();
+    const settle = () => vi.advanceTimersByTime(600);
+    const scrollToEnd = vi.fn();
+    const view = (id: string, loading = false) => (
+      <TaskDetailCards key={id} {...props(false)} tabs columns={false} startAtMessageEnd scrollHeader={scrollHeader}
+        lastMessage={{ prompt: loading ? { state: "loading" } : { state: "ready", text: "Reply" }, load() {} }} />
+    );
+    await act(async () => {
+      renderer = TestRenderer.create(view("a", true), {
+        createNodeMock: (element) => element.type === "ScrollView" ? { scrollToEnd } : null,
+      });
+    });
+    const body = () => host(renderer!.root, scrollHeader ? "detail-tab-short-scroll" : "detail-tab-messages-scroll");
+    const resize = (height: number) => body().props.onContentSizeChange(300, height);
+    const layout = () => body().props.onLayout({ nativeEvent: { layout: { height: 400 } } });
+    await act(async () => { layout(); resize(150); settle(); });
+    expect(scrollToEnd).not.toHaveBeenCalled();
+    await act(async () => renderer!.update(view("a")));
+    await act(async () => { resize(900); });
+    expect(scrollToEnd).toHaveBeenCalledWith({ animated: false });
+    await act(async () => body().props.onScroll({ nativeEvent: { contentOffset: { y: 500 }, contentSize: { height: 956 } } }));
+    // Folding the first prompt clamps the offset before the reply finishes growing.
+    await act(async () => body().props.onScroll({ nativeEvent: { contentOffset: { y: 450 }, contentSize: { height: 850 } } }));
+    await act(async () => { vi.advanceTimersByTime(200); resize(956); });
+    expect(scrollToEnd).toHaveBeenCalledTimes(2);
+    scrollToEnd.mockClear();
+    await act(async () => body().props.onScroll({ nativeEvent: { contentOffset: { y: 120 } } }));
+    await act(async () => { resize(1100); settle(); });
+    expect(scrollToEnd).not.toHaveBeenCalled();
+    await act(async () => renderer!.update(view("b")));
+    await act(async () => { resize(800); layout(); settle(); resize(900); });
+    expect(scrollToEnd).toHaveBeenCalledTimes(1);
+    await act(async () => renderer!.update(view("c")));
+    await act(async () => { layout(); resize(200); settle(); });
+    expect(scrollToEnd).toHaveBeenCalledTimes(1);
+    await act(async () => renderer!.update(view("d", true)));
+    await act(async () => {
+      layout();
+      resize(800);
+      body().props.onScroll({ nativeEvent: { contentOffset: { y: 100 } } });
+    });
+    await act(async () => renderer!.update(view("d")));
+    await act(async () => { resize(1200); settle(); });
+    expect(scrollToEnd).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps the shared header and actions outside independently mounted tab scrollers", async () => {
     await act(async () => { renderer = TestRenderer.create(<TaskDetailCards {...props(true)} columns={false} tabs />); });
     const root = renderer!.root;
@@ -691,6 +750,9 @@ describe("details columns", () => {
     }
     await act(async () => { renderer = TestRenderer.create(<LiveDetails />); });
     expect(host(renderer!.root, "detail-prompt-text").props.style).toMatchObject({ overflow: "scroll" });
+    for (const id of ["detail-prompt", "detail-human", "detail-message"]) {
+      await act(async () => host(renderer!.root, `${id}-measure`).props.onLayout({ nativeEvent: { layout: { height: 1000 } } }));
+    }
     expect(host(renderer!.root, "detail-prompt-more").props.accessibilityState.expanded).toBe(false);
     for (const id of ["detail-human", "detail-message"]) {
       expect(host(renderer!.root, `${id}-text`).props.style).toBeNull();
@@ -780,21 +842,40 @@ describe("detail message typography", () => {
   });
 
   it.each([
-    ["10 lines", Array(10).fill("line").join("\n"), false],
-    ["11 lines", Array(11).fill("line").join("\n"), true],
-    ["600 code units", "a".repeat(600), false],
-    ["601 code units", "a".repeat(601), true],
-    ["trailing blank lines", Array(10).fill("line").join("\n") + "\n\n", false],
-  ])("uses the long-message threshold for all three messages: %s", async (_name, text, long) => {
-    const message = (suffix: string) => ({ prompt: { state: "ready" as const, text, timestamp: suffix }, load() {} });
+    ["soft breaks", Array(11).fill("line").join("\n")],
+    ["wrapped text", "word ".repeat(90)],
+    ["long source", "word ".repeat(125)],
+  ])("updates all three folds after layout changes for %s", async (_name, text) => {
+    motion.reduced = true;
+    const message = (timestamp: string) => ({ prompt: { state: "ready" as const, text, timestamp }, load() {} });
     await act(async () => { renderer = TestRenderer.create(<TaskDetailCards {...props(false)} columns={false}
       firstPrompt={message("2026-10-20T08:00:00Z")} humanMessage={message("2026-10-20T08:01:00Z")} lastMessage={message("2026-10-20T08:02:00Z")} />); });
     for (const id of ["detail-prompt", "detail-human", "detail-message"]) {
-      expect(renderer!.root.findAll((node) => typeof node.type === "string" && node.props.testID === `${id}-more`)).toHaveLength(long ? 1 : 0);
+      const root = renderer!.root;
+      const body = host(root, `${id}-text`);
+      const line = variantMetrics("document", body.findByType(MarkdownView).props.size, true).bodyLineHeight;
+      const measure = (lines: number) => act(async () => host(root, `${id}-measure`).props.onLayout({ nativeEvent: { layout: { height: lines * line } } }));
+      const toggle = () => act(async () => host(root, `${id}-more`).props.onPress());
+      for (const lines of [2, 10, 14, 9]) {
+        await measure(lines);
+        if (lines <= 10) {
+          expect(body.props.style).toBeNull();
+          expect(root.findAllByProps({ testID: `${id}-more` })).toHaveLength(0);
+          expect(root.findAllByProps({ testID: `${id}-fade` })).toHaveLength(0);
+          continue;
+        }
+        expect(texts(host(root, `${id}-more`))).toEqual(["Show all · 14 lines"]);
+        expect(body.props.style.maxHeight).toBe(10 * line);
+        await toggle();
+        expect(body.props.style).toBeNull();
+        await toggle();
+        expect(body.props.style.maxHeight).toBe(10 * line);
+      }
     }
   });
 
   it.each(["web", "ios", "android"])("follows Paseo's body size for all three messages on %s", async (os) => {
+    motion.reduced = true;
     vi.stubGlobal("__rnMockOS", os);
     const message = (text: string) => ({ prompt: { state: "ready" as const, text: text.repeat(80) }, load() {} });
     const detailProps: TaskDetailCardsProps = {
@@ -814,6 +895,7 @@ describe("detail message typography", () => {
         expect(section.findByType(MarkdownView).props.size).toBe(size);
         expect(section.findByType(MarkdownView).props).toMatchObject({ variant: "document", compact: detailProps.touch });
         expect(host(section, `${id}-text`).props.style).toMatchObject({ maxHeight: 10 * variantMetrics("document", size, detailProps.touch).bodyLineHeight });
+        await act(async () => host(section, `${id}-measure`).props.onLayout({ nativeEvent: { layout: { height: 1000 } } }));
         const more = host(section, `${id}-more`);
         expect(more.findByType(Icon).props.name).toBe("ChevronsDown");
         expect(more.props.accessibilityState.expanded).toBe(false);

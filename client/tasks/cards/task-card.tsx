@@ -1,3 +1,4 @@
+import { performanceLog } from "../../debug/metrics";
 import { HostProviderIcon } from "../../components/host-icons";
 import { useHomeDirectory } from "../../state/home-directory";
 import React, { memo, useMemo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -37,7 +38,7 @@ import { TitleLoading } from "./title-loading";
 import { TitleUndo } from "./title-undo";
 import { useRevealedTitle } from "./title-reveal";
 import type { TodoSummary } from "../data/todo-summary";
-import { TodoRow } from "./todo-row";
+import { scrollingTodoHeight, TodoRow } from "./todo-row";
 import { detailScrollProps } from "./detail-scrollbar";
 import { scrollingSubtaskHeight, SubtaskRow } from "./subtask-row";
 import { SubagentLabel } from "./subagent-label";
@@ -60,6 +61,7 @@ import { cardStrings, requestDividerLabel, requestTitle, subtaskSummary, waiting
 import { TagMark } from "./tag-mark";
 import { pillTint, readableOn, taskTokens, type TaskTokens } from "./tokens";
 import { mix, mixBorder, withAlpha } from "../../components/theme-tokens";
+import { fadeGradientStyle } from "../../ui/fade-gradient";
 import { useTitleUpdateState, type TitleUpdateControl } from "../actions/title-update";
 import { AvailabilityCorner, shownIssue } from "./availability-tag";
 import { taskOperationIssue } from "../availability";
@@ -85,8 +87,9 @@ export interface CardCallbacks {
    * `parentId`: a provider subagent's parent, whose tab opens instead while
    * the subagent has no card on the board. `via`: the host of the card it
    * was pressed on (its parent link, a subtask row); none for the board's own.
+   * `subagentParentId`: `string` when revealing a provider subagent row, `null` for a real agent.
    */
-  onReveal(agentId: string, parentId?: string, via?: TaskHost): void;
+  onReveal(agentId: string, parentId?: string, via?: TaskHost, subagentParentId?: string | null): void;
   /**
    * Stop, if the card is stoppable and Stop is available. `dialog`: a context
    * menu's Stop, which asks in a dialog instead of arming the button.
@@ -431,8 +434,8 @@ export function cardLayout(card: TaskCard, fields: CardSettings, compact: boolea
     timer: compact || fields.timer,
     context: turnRunning(card) && ratio !== null && (compact ? ratio > 0.8 : fields.context),
     subtasks: fields.subtasks && card.children.length > 0,
-    // Review: a failure or a manual stop. Done: the board's "Stopped manually" after a stop the daemon filed as idle.
-    failure: (card.lane === "review" || card.lane === "done") && !!card.error,
+    // A running child changes the lane, but the parent still owns its failure.
+    failure: (card.lane === "review" || card.lane === "done" || card.failedWhileWaiting === true) && !!card.error,
     permission: card.lane === "needs_input" && card.permission !== null,
   };
 }
@@ -562,29 +565,23 @@ function CornerMark(props: { color: string; inset: number }) {
 
 /** The archived tag's space after the parent link. */
 const ARCHIVED_TAG_GAP = 6;
-/** Where the meta text fades out before the context ring: this wide, in this many bands of the card's fill. */
-const META_FADE = { width: 20, steps: 10 } as const;
+/** Where the meta text fades out before the context ring. */
+const META_FADE_WIDTH = 20;
 /** A clipped line on web: RNW draws one-line text with an ellipsis and ignores `ellipsizeMode`. */
 const CLIP_TEXT = (Platform.OS === "web" ? { textOverflow: "clip" } : {}) as TextStyle;
 
 /**
- * The end of a clipped line fading into the card (`META_FADE`): bands of the
- * card's fill, each more opaque, over the text's last points. It follows the
- * fill's hover transition, so nothing lags behind it.
+ * The end of a clipped line fading into the card (`META_FADE_WIDTH`): one
+ * continuous gradient of the card's fill over the text's last points.
  */
 function EdgeFade(props: { color: string }) {
-  const { width, steps } = META_FADE;
   return (
     <View
       pointerEvents="none"
-      style={{ position: "absolute", top: 0, bottom: 0, right: 0, width, flexDirection: "row" }}
+      style={[{ position: "absolute", top: 0, bottom: 0, right: 0, width: META_FADE_WIDTH }, fadeGradientStyle(props.color, "to right")]}
       testID="task-card-meta-fade"
       {...ariaHidden()}
-    >
-      {Array.from({ length: steps }, (_, step) => (
-        <View key={step} style={{ flex: 1, backgroundColor: withAlpha(props.color, (step + 1) / steps), ...webTransition }} />
-      ))}
-    </View>
+    />
   );
 }
 
@@ -598,26 +595,92 @@ function ErrorDismissButton(props: { label: string; size: number; iconSize: numb
   );
 }
 
-const VISIBLE_SUBTASKS = 8;
+const VISIBLE_ROWS = 8;
+const SCROLL_EDGE_EPS = 2;
+const SCROLL_EDGE_FADE_HEIGHT = 22;
 
-function CardSubtasks({ style, rowHeight, rightBleed, children }: {
+/** Edge fade overlay for a scrolling card list: sits over the obscured top or bottom edge without changing layout height. */
+function ScrollEdgeFade({ edge, color, rightInset, testID }: {
+  edge: "top" | "bottom";
+  color: string;
+  rightInset: number;
+  testID: string;
+}) {
+  return (
+    <View
+      testID={testID}
+      pointerEvents="none"
+      {...ariaHidden()}
+      style={[
+        {
+          position: "absolute",
+          left: 0,
+          right: rightInset,
+          ...(edge === "top" ? { top: 0 } : { bottom: 0 }),
+          height: SCROLL_EDGE_FADE_HEIGHT,
+          zIndex: 2,
+        },
+        fadeGradientStyle(color, edge === "top" ? "to top" : "to bottom"),
+      ]}
+    />
+  );
+}
+
+function CardListSection({ style, rowHeight, rightBleed, count, background, testID, scrollTestID, children }: {
   style: StyleProp<ViewStyle>;
   rowHeight?: number;
   rightBleed: number;
+  count: number;
+  background: string;
+  testID: string;
+  scrollTestID: string;
   children: ReactNode;
 }) {
+  const maxHeight = rowHeight ? rowHeight * VISIBLE_ROWS : 0;
+  const [metrics, setMetrics] = useState({ offset: 0, viewport: 0, content: 0 });
+  useEffect(() => {
+    if (!rowHeight) setMetrics((current) => current.offset === 0 && current.viewport === 0 && current.content === 0 ? current : { offset: 0, viewport: 0, content: 0 });
+  }, [rowHeight]);
+  const viewport = metrics.viewport > 0 ? metrics.viewport : maxHeight;
+  const content = metrics.content > 0 ? metrics.content : (rowHeight ? count * rowHeight : 0);
+  const offset = Math.max(0, Math.min(metrics.offset, Math.max(0, content - viewport)));
+  const obscuredTop = rowHeight !== undefined && offset > SCROLL_EDGE_EPS;
+  const obscuredBottom = rowHeight !== undefined && content - (offset + viewport) > SCROLL_EDGE_EPS;
   return (
-    <View style={style} testID="task-card-subtasks">
+    <View style={style} testID={testID}>
       {rowHeight ? (
-        <ScrollView
-          testID="task-card-subtasks-scroll"
-          nestedScrollEnabled
-          {...detailScrollProps("inset")}
-          style={{ flexGrow: 0, marginLeft: -6, marginRight: -rightBleed, maxHeight: rowHeight * VISIBLE_SUBTASKS }}
-          contentContainerStyle={{ paddingLeft: 6, paddingRight: rightBleed }}
-        >
-          {children}
-        </ScrollView>
+        <View style={{ position: "relative" }}>
+          <ScrollView
+            testID={scrollTestID}
+            nestedScrollEnabled
+            scrollEventThrottle={16}
+            {...detailScrollProps("inset")}
+            onLayout={(event) => {
+              const height = event.nativeEvent.layout.height;
+              setMetrics((current) => current.viewport === height ? current : { ...current, viewport: height });
+            }}
+            onContentSizeChange={(_width, height) => {
+              setMetrics((current) => current.content === height ? current : { ...current, content: height });
+            }}
+            onScroll={(event) => {
+              const y = event.nativeEvent.contentOffset.y;
+              const layoutH = event.nativeEvent.layoutMeasurement?.height;
+              const contentH = event.nativeEvent.contentSize?.height;
+              setMetrics((current) => {
+                const nextViewport = typeof layoutH === "number" && layoutH > 0 ? layoutH : current.viewport;
+                const nextContent = typeof contentH === "number" && contentH > 0 ? contentH : current.content;
+                if (current.offset === y && current.viewport === nextViewport && current.content === nextContent) return current;
+                return { offset: y, viewport: nextViewport, content: nextContent };
+              });
+            }}
+            style={{ flexGrow: 0, marginLeft: -6, marginRight: -rightBleed, maxHeight }}
+            contentContainerStyle={{ paddingLeft: 6, paddingRight: rightBleed }}
+          >
+            {children}
+          </ScrollView>
+          {obscuredTop ? <ScrollEdgeFade edge="top" color={background} rightInset={WEB ? 6 : 0} testID={`${testID}-fade-top`} /> : null}
+          {obscuredBottom ? <ScrollEdgeFade edge="bottom" color={background} rightInset={WEB ? 6 : 0} testID={`${testID}-fade-bottom`} /> : null}
+        </View>
       ) : children}
     </View>
   );
@@ -626,6 +689,7 @@ function CardSubtasks({ style, rowHeight, rightBleed, children }: {
 // --- The card -----------------------------------------------------------------
 
 function TaskCardViewImpl(given: TaskCardViewProps) {
+  performanceLog.count("card.render");
   // Another host's task runs under that machine's home, not this one's: its paths stay whole.
   const localHome = useHomeDirectory();
   const home = remoteCard(given.card) ? undefined : localHome;
@@ -633,7 +697,7 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
   // A provider subagent's card supports Mark read but has no Stop or Archive. It
   // shows its details as any card; Open opens its parent's tab (the board's `onOpen`).
   const opened = given.card.subagent
-    ? { ...given, onStop: undefined, onUnread: undefined, onArchive: undefined, onUnarchive: undefined, onPermission: undefined }
+    ? { ...given, onStop: undefined, onUnread: undefined, onArchive: undefined, onUnarchive: undefined, onPermission: undefined, titleUpdates: undefined }
     : opensInPaseo(given.card) ? given : { ...given, onOpen: undefined };
   // Another host's task: Stop, the marks and titles go through this plugin's server, which only knows its own host.
   const props = remoteCard(given.card)
@@ -753,7 +817,7 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
   }, [hovered, menuOpen]);
 
   // A failed card stands out in danger red; the highlight and the sidebar's card still win.
-  const failed = card.status === "failed";
+  const failed = card.status === "failed" || card.failedWhileWaiting === true;
   // A finger on a phone card paints its press tint, kept while its menu is open.
   const lit = hovered || menuAt !== null;
   // A card never scales, so reduced motion changes nothing here.
@@ -899,7 +963,7 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
     fontWeight: weight,
   });
   const muted = tokens.foregroundMuted;
-  const sectionBorder = tokens.isDark ? look.buttonBorder : look.border;
+  const sectionBorder = look.buttonBorder;
   const block: ViewStyle = {
     marginTop: m.rowGap,
     paddingTop: m.rowGap,
@@ -1317,6 +1381,10 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
       if (!reducedMotion && props.animated !== false) prepareSubtaskToggle(next);
       if (props.onTodoExpandedChange) props.onTodoExpandedChange(taskKey(card), next);
       else setLocalTodoExpanded(next);
+      if (next && expanded) {
+        if (props.onSubtasksExpandedChange) props.onSubtasksExpandedChange(taskKey(card), false);
+        else setLocalExpanded(false);
+      }
     }} />);
   }
   if (layout.subtasks) {
@@ -1341,6 +1409,10 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
           if (!reducedMotion && props.animated !== false) prepareSubtaskToggle(next);
           if (props.onSubtasksExpandedChange) props.onSubtasksExpandedChange(taskKey(card), next);
           else setLocalExpanded(next);
+          if (next && todoExpanded) {
+            if (props.onTodoExpandedChange) props.onTodoExpandedChange(taskKey(card), false);
+            else setLocalTodoExpanded(false);
+          }
         }}
       >
         {SUBTASK_ORDER.filter((kind) => counts.has(kind)).map((kind) => (
@@ -1675,27 +1747,28 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
       </View>
     ) : null;
 
+  // Extend the clip and scroller together, then restore the row inset inside the scroller.
+  const rightBleed = m.padH - 1;
+  const todoRowHeight = props.todo && props.todo.items.length > VISIBLE_ROWS ? scrollingTodoHeight(compact, scale, fontScale) : undefined;
   const todoList = fields.plan && props.todo?.items.length ? (
-    <SubtaskPanel expanded={todoExpanded} animated={props.animated} testID="task-card-todo-panel">
-      <View style={[{ marginTop: 8, paddingTop: 4 }, topRule(sectionBorder)]} testID="task-card-todo">
-        {props.todo.items.map((item, index) => <TodoRow key={item.id ?? index} item={item} last={index === props.todo!.items.length - 1} compact={compact} theme={theme} tokens={tokens} background={background} animated={props.animated} />)}
-      </View>
+    <SubtaskPanel expanded={todoExpanded} animated={props.animated} rightBleed={todoRowHeight ? rightBleed : undefined} testID="task-card-todo-panel">
+      <CardListSection testID="task-card-todo" scrollTestID="task-card-todo-scroll" rowHeight={todoRowHeight} rightBleed={rightBleed} count={props.todo.items.length} background={background} style={[{ marginTop: 8, paddingTop: 4 }, topRule(sectionBorder)]}>
+        {props.todo.items.map((item, index) => <TodoRow key={item.id ?? index} item={item} last={index === props.todo!.items.length - 1} compact={compact} minHeight={todoRowHeight} theme={theme} tokens={tokens} background={background} animated={props.animated} />)}
+      </CardListSection>
     </SubtaskPanel>
   ) : null;
 
   const mixedChildren = card.children.some((child) => !subtaskFinished(child));
-  const rowHeight = card.children.length > VISIBLE_SUBTASKS ? scrollingSubtaskHeight(compact || TOUCH, scale, fontScale) : undefined;
-  // Extend the clip and scroller together, then restore the row inset inside the scroller.
-  const rightBleed = m.padH - 1;
+  const rowHeight = card.children.length > VISIBLE_ROWS ? scrollingSubtaskHeight(compact || TOUCH, scale, fontScale) : undefined;
   const subtaskList =
     layout.subtasks ? (
       <SubtaskPanel expanded={expanded} animated={props.animated} rightBleed={rowHeight ? rightBleed : undefined}>
-        <CardSubtasks rowHeight={rowHeight} rightBleed={rightBleed} style={[block, { paddingTop: m.rowGap - 4 }, topRule(failed ? look.failedBorder : sectionBorder)]}>
+        <CardListSection testID="task-card-subtasks" scrollTestID="task-card-subtasks-scroll" rowHeight={rowHeight} rightBleed={rightBleed} count={card.children.length} background={background} style={[block, { paddingTop: m.rowGap - 4 }, topRule(failed ? look.failedBorder : sectionBorder)]}>
           {card.children.map((child) => (
             <SubtaskRow
-              key={child.id}
+              key={`${child.kind ?? "agent"}:${child.id}`}
               child={child}
-              titleUpdates={props.titleUpdates}
+              titleUpdates={child.kind === "provider" ? undefined : props.titleUpdates}
               theme={theme}
               tokens={tokens}
               touch={compact || TOUCH}
@@ -1712,11 +1785,11 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
               language={language}
               now={props.now}
               clock={props.clock}
-              onPress={() => revealOnHost(child.id, card, props.onReveal, card.id)}
+              onPress={() => revealOnHost(child.id, card, props.onReveal, card.id, child.kind === "provider" ? card.id : undefined)}
               onOpen={props.onOpen ? () => openOnHost(child.kind === "provider" ? card.id : child.id, card, props.onOpen) : undefined}
             />
           ))}
-        </CardSubtasks>
+        </CardListSection>
       </SubtaskPanel>
     ) : null;
 
@@ -1834,8 +1907,7 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
     dashed,
     shadow,
     notchFocus: focusRing ? `inset ${focusRing}` : undefined,
-    // The theme border all but vanishes on a dark card; a chosen, highlighted or failed card's rule takes its tinted border.
-    rule: props.highlighted || props.current || failed ? borderColor : look.buttonBorder,
+    rule: props.highlighted || props.current || failed ? borderColor : look.ticketRule,
   };
   // A ticket's sections paint its surface; the card itself only lays the rows out.
   const rootStyle = scheduled ? [cardStyle, { backgroundColor: "transparent", borderColor: "transparent", boxShadow: "none" } as ViewStyle] : cardStyle;
@@ -1845,7 +1917,7 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
       <Pressable
         {...CONTAINER_ROLE}
         nativeID={props.focusId}
-        {...(WEB ? { dataSet: { bctaskcard: card.id, bctaskhost: hostKeyOf(card) ?? "" } } : null)}
+        {...(Platform.OS === "web" ? { dataSet: { bctaskcard: card.id, bctaskhost: hostKeyOf(card) ?? "", bctasksubparent: card.subagent ? card.parent?.id ?? "" : "" } } : null)}
         accessibilityLabel={card.title}
         accessibilityHint={[waiting, card.subagent ? strings.subagentCard : null, query && searchHits.length ? `${strings.searchHits.count(searchHits.length, query)}: ${searchHits.map((hit) => `${strings.searchHits.fields[hit.field]}: ${hit.snippet}`).join("; ")}` : null].filter(Boolean).join(". ") || undefined}
         onPress={cardPress.guard(pressBody)}
@@ -2933,7 +3005,9 @@ function StopTreeGlyph(props: { tokens: TaskTokens; color?: string }) {
  */
 function TimerText(props: TimeSource & { card: TaskCard; language: TasksLanguage; style: StyleProp<TextStyle> }) {
   const { card, language } = props;
-  const value = useTime(props, (now) => cardTimer(card, now, language)?.text ?? "");
+  // What it still waits on leads, as the details' status line draws it ("等待 1 项完成 · 9 分钟前").
+  const waiting = waitingHint(card, cardStrings(language));
+  const value = useTime(props, (now) => [waiting, cardTimer(card, now, language)?.text].filter(Boolean).join(" \u00b7 "));
   return <Text style={props.style}>{value}</Text>;
 }
 

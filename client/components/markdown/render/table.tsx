@@ -15,7 +15,7 @@ import { useTableCellSelection } from "./table-touch-selection";
 import { rangeHas, rangeText, rowSpan, type CellRange } from "./table-range";
 import { FLOAT } from "../../../ui/tokens/float";
 import { ScrollStickyContext, pinnedTranslate } from "../../../ui/scroll-sticky";
-import { space, withAlpha } from "../../theme-tokens";
+import { space } from "../../theme-tokens";
 import { TableResizeHandle } from "./table-resize";
 import {
   ALIGN_KEYS,
@@ -24,13 +24,15 @@ import {
   TABLE_CELL_PADDING,
   TABLE_CELL_PADDING_Y,
   TABLE_DIVIDER_WIDTH,
+  TABLE_SCROLL_GUTTER,
+  TABLE_SCROLL_PULL,
   type VariantMetrics,
 } from "./styles";
 import { selectionColorProps } from "../../text-selection";
 
 /**
  * React Native offers no synchronous text measurement, so a column's width is
- * estimated from its longest cell and clamped to the variant's range, then
+ * estimated from its longest cell and given a minimum, then
  * widened by the column gap, which every cell splits around its edges, and by
  * the divider on its left. Only the header and the first `rows` body rows
  * are measured.
@@ -42,53 +44,18 @@ export function columnWidths(token: Tokens.Table, metrics: VariantMetrics, rows 
   for (let column = 0; column < token.header.length; column++) {
     // The header is bold, which the average advance does not cover, so it is
     // measured a shade wider than a body cell of the same length.
-    let longest = inlineWidth(token.header[column]?.tokens, cellSize, ratio) * 1.06;
+    let longest = inlineWidth(token.header[column]?.tokens, cellSize, ratio, metrics.bodySize) * 1.06;
     for (let index = 0; index < rows; index++) {
       const cell = token.rows[index]?.[column];
       if (cell === undefined) continue;
-      const width = inlineWidth(cell.tokens, cellSize, ratio);
+      const width = inlineWidth(cell.tokens, cellSize, ratio, metrics.bodySize);
       if (width > longest) longest = width;
     }
     const estimate = Math.ceil(longest) + TABLE_CELL_PADDING * 2 + 2;
     const extra = metrics.tableGap + (column === 0 ? 0 : TABLE_DIVIDER_WIDTH);
-    widths.push(Math.min(metrics.columnMax, Math.max(metrics.columnMin, estimate)) + extra);
+    widths.push(Math.max(metrics.columnMin, estimate) + extra);
   }
   return widths;
-}
-
-/**
- * Proportionally shrinks columns wider than their minimum so tables that fit
- * within the measured chat column do not clip on macOS (where overlay
- * scrollbars hide when idle). Columns narrower than their floor are never
- * stretched, and tables whose minimum widths still exceed the container keep
- * their floors and scroll horizontally.
- */
-export function fitColumnWidths(natural: readonly number[], containerWidth: number, metrics: VariantMetrics): number[] {
-  if (containerWidth <= 0 || natural.length === 0) return [...natural];
-  const budget = Math.floor(containerWidth - CORNER_ROOM - TABLE_DIVIDER_WIDTH * 2);
-  const total = natural.reduce((sum, width) => sum + width, 0);
-  if (budget <= 0 || total <= budget) return [...natural];
-  const floors = natural.map((width, column) =>
-    Math.min(width, metrics.columnMin + metrics.tableGap + (column === 0 ? 0 : TABLE_DIVIDER_WIDTH)),
-  );
-  const reducible = natural.map((width, column) => Math.max(0, width - floors[column]!));
-  const totalReducible = reducible.reduce((sum, amount) => sum + amount, 0);
-  if (totalReducible <= 0) return [...natural];
-  const excess = Math.min(total - budget, totalReducible);
-  const exactCuts = reducible.map((amount) => (amount / totalReducible) * excess);
-  const cuts = exactCuts.map((cut) => Math.floor(cut));
-  let remainder = Math.round(excess - cuts.reduce((sum, cut) => sum + cut, 0));
-  const order = exactCuts
-    .map((cut, column) => ({ column, frac: cut - cuts[column]! }))
-    .sort((a, b) => b.frac - a.frac);
-  for (const { column } of order) {
-    if (remainder <= 0) break;
-    if (cuts[column]! < reducible[column]!) {
-      cuts[column]! += 1;
-      remainder -= 1;
-    }
-  }
-  return natural.map((width, column) => Math.max(floors[column]!, width - cuts[column]!));
 }
 
 /**
@@ -124,10 +91,34 @@ export function measuredRows(token: Tokens.Table, open: boolean): number {
 
 const NO_RANGES: readonly CellRange[] = [];
 
-/**
- * A table keeps its own columns and scrolls sideways when the widest row beats
- * the card. Its indicator appears only during scrolling.
- */
+// Half the control sits outside the table; the scroll content also has right padding.
+const CORNER_ROOM = FLOAT.control / 2;
+const TABLE_INSETS = CORNER_ROOM + TABLE_DIVIDER_WIDTH * 2 + space.xs;
+const NATIVE_LONG_COLUMN = 200;
+
+// Keep short columns intact and share the remaining space among longer ones.
+// On native, scroll cramped tables but still wrap long prose within each column.
+function columnLimit(natural: number[], containerWidth: number, minimum: number): number {
+  let remaining = containerWidth - TABLE_INSETS;
+  const tooNarrow = remaining < minimum * natural.length;
+  if (remaining <= 0 || (tooNarrow && Platform.OS === "web")) return Infinity;
+  const sorted = [...natural].sort((a, b) => a - b);
+  // One long description can wrap beside short labels. Several long columns
+  // need room to read even when their minimum cell frames technically fit.
+  const multipleLong = (sorted[sorted.length - 2] ?? 0) >= NATIVE_LONG_COLUMN;
+  const scrollWidth = Math.min(remaining, NATIVE_LONG_COLUMN);
+  if (tooNarrow) return sorted[sorted.length - 1]! > scrollWidth ? scrollWidth : Infinity;
+  for (const [index, width] of sorted.entries()) {
+    const share = Math.floor(remaining / (sorted.length - index));
+    if (width > share) {
+      if (Platform.OS !== "web" && multipleLong && share < scrollWidth) return scrollWidth;
+      return share;
+    }
+    remaining -= width;
+  }
+  return Infinity;
+}
+
 export function MdTable({
   token,
   context,
@@ -147,9 +138,20 @@ export function MdTable({
   const [resized, setResized] = useState<Record<number, number>>({});
   const [containerWidth, setContainerWidth] = useState(0);
   const [scrollX, setScrollX] = useState(0);
-  const naturalWidths = columnWidths(token, metrics, measuredRows(token, open));
-  const widths = fitColumnWidths(naturalWidths, containerWidth, metrics).map((width, column) => resized[column] ?? width);
-  const totalTableWidth = widths.reduce((sum, width) => sum + width, 0) + CORNER_ROOM + TABLE_DIVIDER_WIDTH * 2;
+  const [measured, setMeasured] = useState<Record<number, number>>({});
+  const completeRows = measuredRows(token, open);
+  const natural = columnWidths(token, metrics, completeRows).map((width, column) =>
+    Math.max(width, measured[column] ?? 0));
+  const limit = columnLimit(natural, containerWidth, metrics.columnMin + metrics.tableGap);
+  const widths = natural.map((width, column) => resized[column] ?? Math.min(width, limit));
+  // A proportional font or an inline attachment can exceed the estimate.
+  // Let the cell grow in the horizontal scroller, then align the whole column.
+  const measure = (column: number, event: LayoutChangeEvent) => {
+    const width = Math.ceil(event.nativeEvent.layout.width);
+    if (width <= widths[column]!) return;
+    setMeasured((current) => width <= (current[column] ?? 0) ? current : { ...current, [column]: width });
+  };
+  const totalTableWidth = widths.reduce((sum, width) => sum + width, 0) + TABLE_INSETS;
   const maxScroll = containerWidth > 0 ? Math.max(0, totalTableWidth - containerWidth) : 0;
   const showOverflowHint = maxScroll > 2 && scrollX < maxScroll - 2;
   const frameRef = useRef<View>(null);
@@ -187,9 +189,9 @@ export function MdTable({
   // the row it grew and no other.
   const drawn = useRef<{ context: RenderContext; nodes: NodeReuse["next"] } | null>(null);
   const reuse = nextReuse(drawn, context, open);
-  const columns = `${widths.join(",")}|${aligns.join(",")}|${cellText ? 1 : 0}`;
+  const columns = `${limit}|${Object.keys(resized).join(",")}|${widths.join(",")}|${aligns.join(",")}|${cellText ? 1 : 0}`;
   const rowSource = (row: number, cells: readonly Tokens.TableCell[], last: boolean) =>
-    `${columns}|${last ? 1 : 0}|${rowSpan(ranges, row)}|${JSON.stringify(cells.map((cell) => cell.text))}`;
+    `${columns}|${row <= completeRows}|${last ? 1 : 0}|${rowSpan(ranges, row)}|${JSON.stringify(cells.map((cell) => cell.text))}`;
   const cellTokens = (cells: readonly Tokens.TableCell[]) => () => cells.map((cell) => cell.tokens);
   const drawRow = (
     key: string | undefined,
@@ -212,6 +214,7 @@ export function MdTable({
             <LocalImage path={image} context={context} />
           </View>;
         }
+        const automatic = row <= completeRows && resized[column] === undefined && limit === Infinity;
         // One Text per cell: on iOS and Android the frame takes the touches
         // and finds the cell from its rows and column starts.
         return (
@@ -220,6 +223,7 @@ export function MdTable({
             testID={TABLE_CELL_TEST_ID}
             // On iOS and Android a held cell starts a range, which the
             // platform's own text selection would take over.
+            onLayout={automatic ? (event) => measure(column, event) : undefined}
             selectable={Platform.OS === "web" || cellText} {...selectionColorProps()}
             {...contentTextProps()}
             {...(Platform.OS === "web" ? { dataSet: {
@@ -229,6 +233,9 @@ export function MdTable({
               cellStyle,
               align(column),
               ...frame(column),
+              automatic && (Platform.OS === "web"
+                ? { minWidth: "max-content", whiteSpace: "pre" } as unknown as TextStyle
+                : { width: "auto", minWidth: widths[column], flexShrink: 0 }),
               contentTextStyle(),
               selected && { backgroundColor: context.tokens.textSelection },
             ]}
@@ -295,11 +302,8 @@ export function MdTable({
         </View>
       </ScrollView>
       {showOverflowHint ? (
-        <View testID="markdown-table-overflow-hint" pointerEvents="none" style={copyStyles.overflowFade}>
-          {OVERFLOW_FADE_ALPHAS.map((alpha, step) => (
-            <View key={step} style={{ flex: 1, backgroundColor: withAlpha(context.tokens.surface0, alpha) }} />
-          ))}
-        </View>
+        <View testID="markdown-table-overflow-hint" pointerEvents="none"
+          style={[copyStyles.overflowShadow, overflowShadowPaint(context.tokens.isDark)]} />
       ) : null}
       {Platform.OS === "web" ? null : corner.motion ? (
         <Animated.View testID="table-sticky-corner" pointerEvents="box-none" style={[copyStyles.nativeCorner, corner.motion]}>{menu}</Animated.View>
@@ -378,24 +382,34 @@ export function tableFirstLineCenter(cellLineHeight: number): number {
   return CORNER_ROOM + TABLE_DIVIDER_WIDTH + TABLE_CELL_PADDING_Y + cellLineHeight / 2;
 }
 
-// Room for the corner control outside the columns: half its side, so its
-// centre sits on the table's corner.
-const CORNER_ROOM = FLOAT.control / 2;
-const OVERFLOW_FADE_WIDTH = 24;
-const OVERFLOW_FADE_ALPHAS = [0.15, 0.4, 0.7, 0.92] as const;
+const OVERFLOW_SHADOW_WIDTH = space.lg;
+
+/**
+ * An inner shadow on the scroller's right edge: the table runs on under it.
+ * Black at alpha 0 for the clear stop, since native interpolates
+ * `transparent` unpremultiplied; the stops ease in like a blurred shadow
+ * instead of a straight ramp.
+ */
+function overflowShadowPaint(isDark: boolean): ViewStyle {
+  const peak = isDark ? 0.45 : 0.12;
+  const stop = (share: number, at: number) => `rgba(0, 0, 0, ${+(peak * share).toFixed(3)}) ${at}%`;
+  const image = `linear-gradient(to right, ${stop(0, 0)}, ${stop(0.2, 45)}, ${stop(0.55, 75)}, ${stop(1, 100)})`;
+  return (Platform.OS === "web" ? { backgroundImage: image } : { experimental_backgroundImage: image }) as ViewStyle;
+}
 
 const copyStyles = StyleSheet.create({
   outer: { position: "relative" },
   webCorner: { position: "sticky", height: FLOAT.control, zIndex: 1 } as unknown as ViewStyle,
   underWebCorner: { marginTop: -FLOAT.control },
   nativeCorner: { position: "absolute", top: 0, left: 0, right: 0, height: FLOAT.control },
-  overflowFade: {
+  // From the frame's top to its bottom: the scroller's gutter, less the
+  // pull of its negative bottom margin, stays clear.
+  overflowShadow: {
     position: "absolute",
     top: CORNER_ROOM,
     right: 0,
-    bottom: 0,
-    width: OVERFLOW_FADE_WIDTH,
-    flexDirection: "row",
+    bottom: TABLE_SCROLL_GUTTER - TABLE_SCROLL_PULL,
+    width: OVERFLOW_SHADOW_WIDTH,
   },
   content: {
     paddingTop: CORNER_ROOM,

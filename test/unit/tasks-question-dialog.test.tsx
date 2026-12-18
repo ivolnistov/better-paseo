@@ -46,7 +46,7 @@ import { permissionButtons, respondToPermission } from "../../client/tasks/actio
 import { previewSampleCards } from "../../client/tasks/sample-cards";
 import { createFakePaseo } from "./helpers/fake-paseo";
 import type { TaskCard, TaskHost } from "../../client/tasks/model";
-import { hostPillColors, neutralPillColors } from "../../client/tasks/cards/brand-mark";
+import { agentPillColors, hostPillColors, neutralPillColors } from "../../client/tasks/cards/brand-mark";
 import { taskTokens } from "../../client/tasks/cards/tokens";
 import { DEFAULT_HOST_BADGE } from "../../client/tasks/board/host-badges";
 import { InlineTranslation } from "../../client/translation/inline";
@@ -229,6 +229,7 @@ describe("task question dialog", () => {
     const modal = tree!.root.findByType("ModalContent" as never);
     expect(modal.props.scrollable).toBe(false);
     const scroll = tree!.root.findAllByType("ScrollView" as never).find((node) => node.props.keyboardShouldPersistTaps === "handled")!;
+    expect(scroll.props.contentContainerStyle).toMatchObject({ paddingTop: 16 });
     expect(scroll.findAll((node) => node === host("task-question-actions"))).toHaveLength(0);
     expect(scroll.findAll((node) => node === host("task-question-field"))).toHaveLength(1);
   });
@@ -256,16 +257,41 @@ describe("task question dialog", () => {
     await act(async () => host("task-question-submit").props.onPress());
     expect(fake.permissionResponses).toEqual([{ agentId: "asking", requestId: "original-request", response: { behavior: "allow", updatedInput: { answers: { "Original header": "Reject", Second: "Second answer" } } } }]);
   });
-  it("shows the compact pager above the task card and keeps question drafts while paging", async () => {
+  it("ends the compact tab row with the answer count instead of a second pager and keeps question drafts while switching", async () => {
     (globalThis as { __rnMockOS?: string }).__rnMockOS = "ios";
     const current = card({ questions: [question, { ...question, header: "Second" }] });
+    const second = { ...card(), id: "another", title: "Another task", permission: { ...card().permission!, requestId: "another-request" } };
     const store = createQuestionDialogStore();
-    await act(async () => { store.open(current); tree = TestRenderer.create(<TaskQuestionDialog store={store} cardById={() => current} submit={async () => {}} theme={theme} language="zh" compact />); });
-    expect(host("task-question-pager")).toBeDefined();
+    await act(async () => { store.open(current); tree = TestRenderer.create(<TaskQuestionDialog store={store} cards={[current, second]} cardById={(id) => [current, second].find((item) => item.id === id)} submit={async () => {}} theme={theme} language="zh" compact />); });
+    expect(host("task-question-card-pager")).toBeDefined();
+    expect(tree!.root.findAll((node) => typeof node.type === "string" && node.props.testID === "task-question-pager")).toHaveLength(0);
+    // 8 pt from the task pager to the task card: the pager adds no bottom padding and the content's top shrinks to 8.
+    expect(host("task-question-card-pager").props.style).toMatchObject({ paddingTop: 8 });
+    expect(host("task-question-card-pager").props.style.padding).toBeUndefined();
+    expect(host("task-question-card-pager").props.style.paddingBottom).toBeUndefined();
+    const scroll = tree!.root.findAll((node) => node.props.keyboardShouldPersistTaps === "handled")[0]!;
+    expect(scroll.props.contentContainerStyle).toMatchObject({ paddingTop: 8 });
+    const count = host("task-question-answer-count");
+    // The count shares its row with the tabs: the nearest host view above it holds the tablist too.
+    let row = count.parent;
+    while (row && typeof row.type !== "string") row = row.parent;
+    expect(row!.props.style).toMatchObject({ flexDirection: "row" });
+    expect(row!.findAll((node) => node.props.accessibilityRole === "tablist")).not.toHaveLength(0);
+    expect(host("task-question-actions").findAll((node) => node.props.testID === "task-question-answer-count")).toHaveLength(0);
+    expect(JSON.stringify(count.props.children)).toContain("已回答 0 / 2");
     await act(async () => host("task-question-input-0").props.onChangeText("First"));
-    const next = tree!.root.find((node) => typeof node.type === "string" && node.props.accessibilityLabel === "下一个");
-    await act(async () => next.props.onPress());
+    await act(async () => host("task-question-tab-1").props.onPress());
     expect(host("task-question-input-1")).toBeDefined();
+    expect(JSON.stringify(host("task-question-answer-count").props.children)).toContain("已回答 1 / 2");
+    // Better Paseo's segmented track, not an underlined tab strip: outlined pill, the picked tab filled, a check on the answered one.
+    const tokens = taskTokens(theme as never);
+    expect(host("task-question-tabs").props.style).toMatchObject({ borderRadius: 999, borderColor: tokens.card.pillBorder });
+    const tabStyle = (i: number) => { const style = host(`task-question-tab-${i}`).props.style; return Object.assign({}, ...[typeof style === "function" ? style({ pressed: false }) : style].flat(4).filter(Boolean)) as Record<string, unknown>; };
+    expect(tabStyle(1)).toMatchObject({ backgroundColor: tokens.card.segmentOn, borderRadius: 999 });
+    expect(tabStyle(1).borderBottomWidth).toBeUndefined();
+    expect(tabStyle(0).backgroundColor).toBe("transparent");
+    expect(host("task-question-tab-0").findAllByType("Icon" as never).map((node) => node.props.name)).toEqual(["Check"]);
+    expect(host("task-question-tab-1").findAllByType("Icon" as never)).toHaveLength(0);
     await act(async () => host("task-question-tab-0").props.onPress());
     expect(host("task-question-input-0").props.value).toBe("First");
   });
@@ -337,6 +363,10 @@ describe("task question dialog", () => {
       const current = { ...hosted(studio({ color: "sky", glyph: "Laptop", display: "name" })), providerLabel: "Claude", modelLabel: "Opus" };
       current.location = { ...current.location, branch: "feat/pill" };
       await mount(current);
+      const pills = host("task-question-context").findAll((node) =>
+        typeof node.type === "string" && /^task-question-(host|model|branch)$/.test(node.props.testID),
+      );
+      expect(pills.map((node) => node.props.testID)).toEqual(["task-question-host", "task-question-model", "task-question-branch"]);
       const tokens = taskTokens(theme as never);
       for (const [id, text] of [["task-question-host", "Studio"], ["task-question-model", "Opus"], ["task-question-branch", "feat/pill"]] as const) {
         expect(flat(host(id)).boxShadow ?? "").not.toContain(tokens.card.buttonShadowHover);
@@ -361,6 +391,18 @@ describe("task question dialog", () => {
     it("shows no host pill for a card without a host", async () => {
       await mount();
       expect(pill()).toHaveLength(0);
+    });
+    it("tints the dialog's model pill with the agent's brand colour and keeps monochrome agents neutral", async () => {
+      const tokens = taskTokens(theme as never);
+      for (const provider of ["omp", "pi", "claude", "kiro", "codex", "copilot"]) {
+        await mount({ ...card(), provider });
+        const expected = agentPillColors(tokens, provider);
+        expect(flat(host("task-question-model")).backgroundColor).toBe(expected.background);
+        const label = host("task-question-model").findByType("Text" as never);
+        expect(flat(label).color).toBe(expected.text);
+        await act(async () => tree!.unmount());
+        tree = undefined;
+      }
     });
   });
   it("closes after submitting an answer and prevents resubmission before snapshots catch up", async () => {
@@ -461,6 +503,71 @@ describe("inline task questions", () => {
     const ownStore = createQuestionDialogStore();
     await act(async () => { ownStore.open(own); });
     expect(ownStore.get()?.cwd).toBeUndefined();
+
+    // L1 (Round 8): Exact `questionRequestKey` auto-advance + fresh `latestCards` callback:
+    // list is `[realX, taskY, subAX, taskZ]` where `realX` and `subAX` share `id: "x"`.
+    // Answering `subAX` while `taskZ` is still open advances to `taskZ` (NOT `taskY`!),
+    // and if `taskZ` closed during the async `send`, `latestCards` drops `taskZ` so it does NOT open a closed question!
+    const realX: TaskCard = { ...card(), id: "x" };
+    const taskY: TaskCard = { ...card(), id: "y" };
+    const subAX: TaskCard = { ...card(), id: "x", subagent: { subtitle: "Explore" }, parent: { id: "parent-A", title: "Parent A", missing: false, archived: false } };
+    const taskZ: TaskCard = { ...card(), id: "z" };
+    let liveList: readonly TaskCard[] = [realX, taskY, subAX, taskZ];
+    const navStore = createQuestionDialogStore();
+    await act(async () => { navStore.open(subAX); });
+    await act(async () => { await navStore.submit(async () => {}, () => liveList); });
+    expect(navStore.get()?.agentId).toBe("z");
+    // Now reopen on a fresh store where `taskZ` disappears mid-submit: falls back to remaining live card (`realX`), never closed `taskZ`!
+    const navStore2 = createQuestionDialogStore();
+    liveList = [realX, subAX, taskZ];
+    await act(async () => { navStore2.open(subAX); });
+    await act(async () => {
+      await navStore2.submit(async () => {
+        liveList = [realX];
+      }, () => liveList);
+    });
+    expect(navStore2.get()?.agentId).toBe("x");
+    expect(navStore2.get()?.subagentParentId).toBeNull();
+
+    // M2 (Round 9): Two `fork()` peers submitting different questions simultaneously:
+    // Surface 1 (`peerB`) starts submitting `questionB` (holding `sendB`).
+    // Surface 2 (`peerA`) submits `questionA` and succeeds, auto-advancing to `questionB` in `[questionA, questionB]`:
+    // `peerA`'s auto-advanced state MUST preserve `pending: true` (`shared.pending.has(keyB)`), AND a duplicate
+    // `peerA.submit(...)` call MUST be rejected at entry without invoking `send` a second time!
+    const questionA: TaskCard = { ...card(), id: "qa" };
+    const questionB: TaskCard = { ...card(), id: "qb" };
+    const rootStore = createQuestionDialogStore();
+    const peerA = rootStore.fork();
+    const peerB = rootStore.fork();
+    const unsubA = peerA.subscribe(() => {});
+    const unsubB = peerB.subscribe(() => {});
+    let finishSendB!: () => void;
+    const sendB = vi.fn(() => new Promise<void>((resolve) => { finishSendB = resolve; }));
+    await act(async () => {
+      peerB.open(questionB);
+      peerA.open(questionA);
+    });
+    const inFlightB = peerB.submit(sendB, [questionA, questionB]);
+    expect(peerB.get()?.pending).toBe(true);
+    await act(async () => {
+      await peerA.submit(async () => {}, [questionA, questionB]);
+    });
+    // `peerA` auto-advanced onto `questionB`, which MUST stay locked (`pending: true`)!
+    expect(peerA.get()).toMatchObject({ agentId: "qb", pending: true });
+    const duplicateSendB = vi.fn(async () => {});
+    await act(async () => {
+      await peerA.submit(duplicateSendB, [questionA, questionB]);
+    });
+    expect(duplicateSendB).not.toHaveBeenCalled();
+    expect(sendB).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      finishSendB();
+      await inFlightB;
+    });
+    expect(peerB.get()).toBeNull();
+    expect(peerA.get()).toBeNull();
+    unsubA();
+    unsubB();
   });
 
   it("blocks a second surface while an answer is being submitted", async () => {
@@ -526,7 +633,7 @@ describe("agent note above the question", () => {
     const store = createQuestionDialogStore();
     await act(async () => { store.open(current); tree = TestRenderer.create(<TaskQuestionDialog store={store} paseo={paseo as never} cardById={() => current} submit={vi.fn(async () => {})} theme={theme} language="zh" />); });
     expect(shown()).toContain("Finished");
-    expect(tree!.root.findByType(MarkdownView).props).toMatchObject({ text: directive, codexDirectives: provider === "codex" });
+    expect(tree!.root.findByType(MarkdownView).props).toMatchObject({ text: directive, codexDirectives: provider === "codex", assistantReply: true });
     if (provider === "codex") expect(shown()).not.toContain("::browser-complete");
   });
 

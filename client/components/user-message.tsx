@@ -19,6 +19,10 @@ import { FoldedText } from "../tasks/cards/folded-text";
 import { resolveLanguage } from "../i18n/settings-strings";
 import { useEnhancerPreferences } from "../preferences";
 import { useDisclosure } from "../state/disclosure-store";
+import { parseBridgePrompt } from "./bridge-prompt";
+import { renderPromptImages } from "./prompt-images";
+import { PathProvider } from "../ui/path-text";
+import { BridgeNote } from "./bridge-note";
 
 export interface TurnUsage {
   inputTokens?: number;
@@ -29,6 +33,7 @@ export interface TurnUsage {
 }
 
 interface UserMessageProps {
+  agentId?: string;
   text: string;
   timestamp?: Date;
   /** Pasted or attached images, as anything `<Image>` accepts. */
@@ -83,6 +88,7 @@ const IS_WEB = Platform.OS === "web";
  * in place, below that line.
  */
 export function UserMessage({
+  agentId,
   text,
   timestamp,
   images,
@@ -107,6 +113,16 @@ export function UserMessage({
     if (foldKey) setStoredExpanded(!storedExpanded);
     else setLocalExpanded((open) => !open);
   }, [foldKey, setStoredExpanded, storedExpanded]);
+  // The Feishu bridge's rules and context fold to one row; Copy still takes the whole message.
+  const bridge = useMemo(() => parseBridgePrompt(text), [text]);
+  const [localBridge, setLocalBridge] = useState(false);
+  const [storedBridge, setStoredBridge] = useDisclosure(foldKey ? `${foldKey}:bridge` : UNSTORED_FOLD_KEY, false);
+  const bridgeOpen = foldKey ? storedBridge : localBridge;
+  const toggleBridge = useCallback(() => {
+    if (foldKey) setStoredBridge(!storedBridge);
+    else setLocalBridge((open) => !open);
+  }, [foldKey, setStoredBridge, storedBridge]);
+  const shown = bridge ? bridge.own : text;
   const scope = useContext(SelectionTranslationContext);
   const scopeData = Platform.OS === "web" ? selectionScopeDataSet(scope) : null;
   const bindScope = useCallback((node: Text | null) => {
@@ -145,6 +161,8 @@ export function UserMessage({
         color: tokens.userText,
         ...(IS_WEB ? { overflowWrap: "anywhere" } : null),
       },
+      bridgeAbove: { marginBottom: space.sm },
+      bridgeBelow: { marginTop: space.sm },
       imageRow: {
         marginTop: space.sm,
         gap: space.sm,
@@ -186,6 +204,17 @@ export function UserMessage({
   }, [tokens, compact]);
 
   const Column = IS_WEB ? View : Pressable;
+  const renderBody = (body: string) => (
+    <Text ref={scopeData ? bindScope : undefined} selectable {...selectionColorProps()} {...contentTextProps()} {...(scopeData ? surfaceProps(selectionSurface, { dataSet: scopeData } as never) : {})} style={[styles.text, contentTextStyle()]}>
+      {body}
+    </Text>
+  );
+  const bridgeNote = bridge ? (
+    <View style={bridge.kind === "handoff" ? (shown ? styles.bridgeAbove : null) : (shown ? styles.bridgeBelow : null)}>
+      <BridgeNote prompt={bridge} language={resolveLanguage(language)} expanded={bridgeOpen} onToggle={toggleBridge}
+        color={tokens.userTextMuted} pressedFill={tokens.v2.surface2} fontFamily={tokens.fontUi} size={size} touch={capabilities.touch} />
+    </View>
+  ) : null;
 
   return (
     <Column
@@ -194,7 +223,8 @@ export function UserMessage({
       style={styles.column}
     >
       <View style={styles.bubble}>
-        <FoldedText
+        {bridge?.kind === "handoff" ? bridgeNote : null}
+        {!bridge || shown ? <FoldedText
           id="prompt-body"
           language={resolveLanguage(language)}
           tokens={foldTokens}
@@ -206,10 +236,11 @@ export function UserMessage({
           animate={false}
           onToggle={toggleExpanded}
         >
-          <Text ref={scopeData ? bindScope : undefined} selectable {...selectionColorProps()} {...contentTextProps()} {...(scopeData ? surfaceProps(selectionSurface, { dataSet: scopeData } as never) : {})} style={[styles.text, contentTextStyle()]}>
-            {text}
-          </Text>
-        </FoldedText>
+          {agentId && shown.includes("Uploaded file:") ? (
+            <PathProvider agentId={agentId}>{renderPromptImages(shown, tokens, renderBody)}</PathProvider>
+          ) : renderBody(shown)}
+        </FoldedText> : null}
+        {bridge && bridge.kind !== "handoff" ? bridgeNote : null}
         {images?.length ? (
           <View style={styles.imageRow}>
             {images.map((uri) => (

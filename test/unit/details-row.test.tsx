@@ -99,9 +99,9 @@ afterEach(() => {
 
 describe("details row press zones and registration", () => {
   it.each([
-    { surface: "#ffffff", foreground: "#111111", alpha: 0.06 },
-    { surface: "#181818", foreground: "#eeeeee", alpha: 0.08 },
-  ])("uses a translucent highlight over plain and striped $surface backgrounds", ({ surface, foreground, alpha }) => {
+    { surface: "#ffffff", foreground: "#111111", alpha: 0.06, stripeAlpha: 0.04 },
+    { surface: "#181818", foreground: "#eeeeee", alpha: 0.08, stripeAlpha: 0.045 },
+  ])("uses a translucent highlight over plain and striped $surface backgrounds", ({ surface, foreground, alpha, stripeAlpha }) => {
     const themed = buildThemeTokens({ surface0: surface, surface1: surface, surface2: surface, border: surface,
       foreground, foregroundMuted: foreground, accent: "#0000ff", accentForeground: "#ffffff",
       statusSuccess: "#198754", statusWarning: "#a36a00", statusDanger: "#d92d20" });
@@ -113,7 +113,8 @@ describe("details row press zones and registration", () => {
     expect(Number(match![4])).toBe(alpha);
     const background = parseInt(surface.slice(1, 3), 16);
     const ink = Number(match![1]);
-    const stripe = background * (1 - 0.04) + ink * 0.04;
+    expect(themed.row.stripe).toBe(`rgba(${ink}, ${ink}, ${ink}, ${stripeAlpha})`);
+    const stripe = background * (1 - stripeAlpha) + ink * stripeAlpha;
     const composite = (base: number) => base * (1 - alpha) + ink * alpha;
     expect(Math.abs(composite(background) - background)).toBeGreaterThan(5);
     expect(Math.abs(composite(stripe) - stripe)).toBeGreaterThan(5);
@@ -454,13 +455,39 @@ describe("other detail callers", () => {
     expect(state.register.mock.calls[0]![0].subtitle).toEqual(["已完成", "3 步", "12s"]);
     expect(state.register.mock.calls[0]![0].title).toBe("思考");
   });
+  it.each(["simple", "standard"] as const)("folds Tasks at %s and wraps every title on switching to detailed", (timelineLevel) => {
+    updateEnhancerPreferences({ timelineLevel });
+    const tasks = [...todo.tasks, { ...todo.tasks[0]!, id: "other", title: "Verify the change" }];
+    render(<TaskList data={{ ...todo, tasks }} tokens={tokens} />);
+    const titles = () => renderer!.root.findAll((node) => String(node.type) === "Text" && /^\d+\. /.test(textOf(node)));
+    expect(titles()).toHaveLength(0);
+    act(() => renderer!.root.findByProps({ testID: "details-chevron" }).props.onPress({ stopPropagation() {} }));
+    expect(titles().map((title) => title.props.numberOfLines)).toEqual([1, 1]);
+    act(() => titles()[0]!.props.onPress());
+    act(() => updateEnhancerPreferences({ timelineLevel: "detailed" }));
+    expect(titles().map((title) => title.props.numberOfLines)).toEqual([0, 0]);
+    act(() => titles()[0]!.props.onPress());
+    expect(titles().map((title) => title.props.numberOfLines)).toEqual([1, 0]);
+    act(() => updateEnhancerPreferences({ timelineLevel }));
+    expect(titles()).toHaveLength(0);
+  });
+  it("lets a folded checklist open without the details panel", () => {
+    updateEnhancerPreferences({ blockDetails: false, timelineLevel: "standard" });
+    render(<TaskList data={todo} tokens={tokens} />);
+    const titles = () => renderer!.root.findAll((node) => String(node.type) === "Text" && textOf(node) === "1. Fix the bug");
+    expect(titles()).toHaveLength(0);
+    act(() => buttons().find((node) => node.props.accessibilityState?.expanded === false)!.props.onPress());
+    expect(titles()).toHaveLength(1);
+  });
   it("registers a todo checklist and copies its plain checklist", () => {
+    updateEnhancerPreferences({ timelineLevel: "detailed" });
     render(<TaskList data={todo} tokens={tokens} />);
     const entry = state.register.mock.calls[0]![0] as BlockEntry;
     expect(entry.kind).toBe("todo"); expect(entry.copies()[0]!.text).toBe("- [ ] Fix the bug");
     act(() => row().props.onLongPress()); expect(menuLabels()).toEqual(["Copy", "Open details", "Collapse in timeline"]);
   });
   it.each([false, true])("shows checklist progress when details are enabled (compact=%s)", (compact) => {
+    updateEnhancerPreferences({ timelineLevel: "detailed" });
     const tasks = ["Read", "Build", "Check", "Report"].map((title, index) => ({
       id: String(index), title, phase: "", status: index === 0 ? "completed" as const : "pending" as const,
     }));
@@ -484,6 +511,7 @@ describe("other detail callers", () => {
     expect(headerOrder()).toEqual(["Tasks", "spacer", "4/4", "All done", "CircleCheck"]);
   });
   it("opens the checklist row menu from a task title instead of the old press preview", () => {
+    updateEnhancerPreferences({ timelineLevel: "detailed" });
     render(<TaskList data={todo} tokens={tokens} />);
     const title = renderer!.root.find((node) => String(node.type) === "Text" && node.props.onLongPress && textOf(node) === "1. Fix the bug");
     expect(title.props.delayLongPress).toBe(500);

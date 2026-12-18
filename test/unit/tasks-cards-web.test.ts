@@ -205,6 +205,33 @@ it("lifts the sidebar overview like a task card while its controls hover indepen
   await act(async () => renderer.unmount());
 });
 
+it("draws the sidebar subtask toggle as the board's icon switch with badge and hover tip", async () => {
+  const onToggle = vi.fn();
+  const renderer = await render(React.createElement(SidebarOverview, {
+    theme: THEME, language: "zh", compact: false, hideSubtasks: false, hiddenSubtasks: 78,
+    counts: { needs_input: 1, running: 6, review: 76, done: 17, archived: 58 }, onOpen: vi.fn(), onToggle,
+  }));
+  const host = (id: string) => renderer.root.find((node) => typeof node.type === "string" && node.props.testID === id);
+  const icon = () => host("sidebar-overview-subtasks").find((node) => String(node.type) === "Icon").props.name;
+  expect(icon()).toBe("Network");
+  expect(host("sidebar-overview-subtasks").props.accessibilityRole).toBe("switch");
+  expect(host("sidebar-overview-subtasks").props["aria-checked"]).toBe(true);
+  expect(host("sidebar-overview-subtasks").props.dataSet?.bctip).toBe(BOARD_STRINGS.zh.tips.hideSubtasks);
+  expect(renderer.root.findAll((node) => typeof node.type === "string" && node.props.testID === "sidebar-overview-subtasks-count")).toHaveLength(0);
+
+  await act(async () => {
+    renderer.update(React.createElement(SidebarOverview, {
+      theme: THEME, language: "zh", compact: false, hideSubtasks: true, hiddenSubtasks: 78,
+      counts: { needs_input: 1, running: 6, review: 76, done: 17, archived: 58 }, onOpen: vi.fn(), onToggle,
+    }));
+  });
+  expect(icon()).toBe("ListTree");
+  expect(host("sidebar-overview-subtasks").props["aria-checked"]).toBe(false);
+  expect(host("sidebar-overview-subtasks").props.dataSet?.bctip).toBe(BOARD_STRINGS.zh.showSubtasks);
+  expect(host("sidebar-overview-subtasks-count").children).toEqual(["78"]);
+  await act(async () => renderer.unmount());
+});
+
 describe("TaskCardView on web", () => {
   it("keeps question answers below the divider and the open action above it", async () => {
     const card = sampleCards(NOW).find((item) => item.id === "sample-question")!;
@@ -998,7 +1025,7 @@ describe("A scheduled task's ticket card on web", () => {
     const rule = flat(host(root, "task-card-ticket-rule").props.style);
     // Chrome rounds a box under 1 px up to a whole pixel, so the half-pixel line is a 1 px box scaled down from its top.
     expect(rule).toMatchObject({ backgroundSize: "5px 100%", backgroundRepeat: "repeat-x", height: 1, transform: [{ scaleY: 0.5 }], transformOrigin: "top" });
-    expect(String(rule.backgroundImage)).toBe(`linear-gradient(to right, ${tokens.card.buttonBorder} 0px, ${tokens.card.buttonBorder} 3px, transparent 3px, transparent 5px)`);
+    expect(String(rule.backgroundImage)).toBe(`linear-gradient(to right, #d1d1d2 0px, #d1d1d2 3px, transparent 3px, transparent 5px)`);
     expect(rule.experimental_backgroundImage).toBeUndefined();
     // The outline goes round the card, so the sections keep only the card's own shadow.
     for (const part of ["task-card-ticket-head-surface", "task-card-ticket-tail-surface"]) expect(flat(host(root, part).props.style).boxShadow).toBe(tokens.card.shadow);

@@ -6,7 +6,7 @@ import { createDetailChrome, useDetailChrome, type DetailChrome, type DetailChro
 import { Animated, Platform, Pressable, ScrollView, StyleSheet, View, useWindowDimensions, type GestureResponderEvent, type LayoutChangeEvent, type TextStyle, type ViewStyle } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
 import * as pluginClient from "@getpaseo/plugin/client";
-import { useRpc } from "@getpaseo/plugin/client";
+import { useRpc } from "../../debug/use-rpc";
 import { useCodexProvider } from "../../state/provider-family";
 import { Icon, ScrollView as SheetScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { revealPathRpc } from "../../../shared/file-rpc";
@@ -39,7 +39,7 @@ import { useCopy } from "../../ui/use-copy";
 import { formatFullStamp } from "../../ui/time";
 import type { TasksLanguage } from "../i18n";
 import type { SessionTokens } from "../../../shared/tasks-rpc";
-import { archivable, opensInPaseo, openOnHost, pressOnHost, openParent as openParentOf, parentOpensInPaseo, readKey, remoteCard, remoteUnarchiveBlocked, turnRunning, type TaskHost, type PermissionKind, type TaskCard, type TaskChild } from "../model";
+import { archivable, hostKeyOf, opensInPaseo, openOnHost, pressOnHost, openParent as openParentOf, parentOpensInPaseo, readKey, remoteCard, remoteUnarchiveBlocked, searchMessageKey, turnRunning, type TaskHost, type PermissionKind, type TaskCard, type TaskChild } from "../model";
 import type { PermissionButton, StopPhase } from "../actions";
 import { useTitleUpdateState, type TitleUpdateControl } from "../actions/title-update";
 import type { TodoSummary } from "../data/todo-summary";
@@ -47,6 +47,9 @@ import { TodoRow } from "./todo-row";
 import type { FirstPrompt } from "../data/first-prompt";
 import type { LastHumanMessage } from "../data/last-human-message";
 import type { LastMessage } from "../data/last-message";
+import { renderPromptImages } from "../../components/prompt-images";
+import { bridgeOwnText, parseBridgePrompt } from "../../components/bridge-prompt";
+import { BridgeNote } from "../../components/bridge-note";
 import { formatClockTime, formatDuration, formatRelative, formatTokenTotal, since, tildePath } from "./format";
 import { cardStrings, requestTitle, waitingHint } from "./strings";
 import { PlanViewButton, TaskPlanDialog } from "./plan-dialog";
@@ -54,7 +57,9 @@ import { taskTokens, type TaskTokens } from "./tokens";
 import { TagMark } from "./tag-mark";
 import { SheetFoot, SheetScrollRoom, useAfterSheetMotion } from "../sheet-motion";
 import { modeIcon, THINKING_ICON } from "./mode-icons";
-import { BrandMark } from "./brand-mark";
+import { BrandMark, hostPillColors } from "./brand-mark";
+import { DEFAULT_HOST_BADGE } from "../board/host-badges";
+import { hostHint } from "./pill-hints";
 import { SubtaskRow } from "./subtask-row";
 import { SubagentLabel } from "./subagent-label";
 import { TitleUndo } from "./title-undo";
@@ -241,7 +246,7 @@ export interface TaskDetailCardsProps extends TimeSource {
   onJump?(agentId: string): void;
   /** A phone navigation captures both pages before the card unmounts. */
   onJumpWithScroll?(agentId: string, offsets: DetailScrollOffsets): void;
-  onSubtaskMenu?(agentId: string, point: { x: number; y: number }): void;
+  onSubtaskMenu?(agentId: string, point: { x: number; y: number }, subagentParentId?: string | null): void;
   titleUpdates?: TitleUpdateControl;
   /** The real session whose settings and model translate this card's messages. */
   translationAgentId?: string;
@@ -278,6 +283,7 @@ export interface TaskDetailCardsProps extends TimeSource {
   tabs?: boolean;
   /** Restore the selected page when returning to this card. */
   initialTab?: "info" | "messages";
+  startAtMessageEnd?: boolean;
   initialScrollOffsets?: DetailScrollOffsets;
   onTabChange?(tab: "info" | "messages"): void;
   /** Touch and short sidebars scroll the header, with sticky tabs and fixed actions. */
@@ -331,9 +337,9 @@ export function TaskDetailCards(props: TaskDetailCardsProps) {
       })
       .catch((error: unknown) => fail(error instanceof Error ? error.message : String(error)));
   }, []);
-  // Another host's file is on that host: this plugin's server would open the same path on its own machine. Its links copy the path.
-  const remote = remoteCard(props.card);
-  const paths = useMemo(() => ({ roots: pathRootsFor({ cwd }), cwd, home, mode, reveal: remote ? undefined : onRevealPath, foreign: remote }), [cwd, home, mode, onRevealPath, remote]);
+  // Remote HTML reads target the task host. Never reveal its paths on this machine.
+  const remoteHostId = hostKeyOf(props.card) ?? undefined;
+  const paths = useMemo(() => ({ roots: pathRootsFor({ cwd }), cwd, home, mode, reveal: remoteHostId ? undefined : onRevealPath, foreign: remoteHostId !== undefined, remoteHostId }), [cwd, home, mode, onRevealPath, remoteHostId]);
   return <NoComposerContext.Provider value><PathContext.Provider value={paths}><TaskDetailContent {...props} /></PathContext.Provider></NoComposerContext.Provider>;
 }
 
@@ -376,11 +382,34 @@ function TaskDetailContent(given: TaskDetailCardsProps) {
   const headSticky = useScrollSticky();
   const sectionsSticky = useScrollSticky();
   const bodySticky = useScrollSticky();
-  const attachTabSticky = tabSticky.ref;
+  const attachTabSticky = props.scrollHeader ? tabSticky.ref : messagesSticky.ref;
   const tabScrollRef = useCallback((node: ScrollView | null) => {
     tabScroll.current = node;
     attachTabSticky(node);
   }, [attachTabSticky]);
+  // SidebarDetails keys the card by task. Only its opening layout owns the scroll position.
+  const openingMessages = useRef(props.startAtMessageEnd && tab === "messages");
+  const openingTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const messagesReady = ![props.firstPrompt, props.humanMessage, props.lastMessage].some((read) =>
+    read?.prompt.state === "idle" || read?.prompt.state === "loading");
+  const positionMessages = useCallback((previousY?: number) => {
+    if (!openingMessages.current) return;
+    const edge = props.scrollHeader ? headerEdge.current : bodyEdges.current.messages;
+    if (previousY !== undefined) {
+      // A scroll event may report the previous bottom against a taller layout.
+      if ((!messagesReady || edge.y < previousY) && contentUnderBar(edge)) openingMessages.current = false;
+      return;
+    }
+    if (!messagesReady || !edge.viewport || !edge.content) return;
+    // Folding and Markdown measurement can resize the page over several frames.
+    if (contentUnderBar(edge)) tabScroll.current?.scrollToEnd({ animated: false });
+    clearTimeout(openingTimer.current);
+    openingTimer.current = setTimeout(() => { openingMessages.current = false; }, 500);
+  }, [messagesReady, props.scrollHeader]);
+  useLayoutEffect(() => {
+    positionMessages();
+    return () => clearTimeout(openingTimer.current);
+  }, [positionMessages]);
   // Native scroll bookkeeping does not need to redraw the card on every frame.
   const tabOffsets = useRef({ info: props.initialScrollOffsets?.info ?? 0, messages: props.initialScrollOffsets?.messages ?? 0, restoring: false });
   const initialRestore = useRef({ pending: !!props.initialScrollOffsets && props.initialScrollOffsets[tab] > 0, page: false, content: false });
@@ -437,14 +466,18 @@ function TaskDetailContent(given: TaskDetailCardsProps) {
   );
   const sections = order.map((section) => sectionView(section, true));
   const publishBody = (id: "info" | "messages", patch: Partial<ScrollEdge>) => {
-    const next = { ...bodyEdges.current[id], ...patch };
+    const previous = bodyEdges.current[id];
+    const next = { ...previous, ...patch };
     bodyEdges.current[id] = next;
     if (id !== tab) return;
+    if (id === "messages") positionMessages(patch.y === undefined ? undefined : previous.y);
     chrome.set({ bodyScrolled: next.y > 0, bodyUnderBar: contentUnderBar(next) });
   };
   const noteHeaderEdge = (patch: Partial<ScrollEdge>) => {
-    const next = { ...headerEdge.current, ...patch };
+    const previous = headerEdge.current;
+    const next = { ...previous, ...patch };
     headerEdge.current = next;
+    positionMessages(patch.y === undefined ? undefined : previous.y);
     chrome.set({ headerUnderBar: contentUnderBar(next) });
   };
   // A sheet changing height resizes the scroller on every frame: its viewport (a page's least height) follows once it stands still.
@@ -506,6 +539,7 @@ function TaskDetailContent(given: TaskDetailCardsProps) {
           {(["info", "messages"] as const).map((id) => (
             <DetailTab key={id} id={id} selected={tab === id} tokens={tokens} touch={props.touch === true} label={id === "info" ? (props.language === "zh" ? "基本信息" : "Info") : (props.language === "zh" ? "消息" : "Messages")} onPress={() => {
               if (id === tab) return;
+              openingMessages.current = false;
               initialRestore.current.pending = false;
               // Switching pages must not reveal a header the reader already scrolled past.
               if (props.scrollHeader) tabOffsets.current[id] = Math.max(tabOffsets.current[id], Math.min(tabOffsets.current[tab], chrome.get().tabTop));
@@ -594,14 +628,14 @@ function TaskDetailContent(given: TaskDetailCardsProps) {
             {tabBar}
             <TabPages {...(!props.touch ? { style: { flex: 1, minHeight: 0 } } : {})}>
               <View style={props.touch ? { flex: 1, minHeight: 0, display: tab === "info" ? "flex" : "none" } : { position: "absolute", inset: 0, ...({ visibility: tab === "info" ? "visible" : "hidden" } as object) }}>
-                <ScrollView key={`${card.id}-info`} ref={infoSticky.ref} style={{ flex: 1 }} {...detailScrollProps("inset")} scrollEventThrottle={16} onScroll={(event) => publishBody("info", scrollEdgePatch(event.nativeEvent))} onLayout={(event) => publishBody("info", { viewport: event.nativeEvent.layout.height })} onContentSizeChange={(_width, height) => { infoSticky.changed(); publishBody("info", { content: height }); }} testID="detail-tab-info-scroll">
+                <ScrollView key={`${searchMessageKey(card)}-info`} ref={infoSticky.ref} style={{ flex: 1 }} {...detailScrollProps("inset")} scrollEventThrottle={16} onScroll={(event) => publishBody("info", scrollEdgePatch(event.nativeEvent))} onLayout={(event) => publishBody("info", { viewport: event.nativeEvent.layout.height })} onContentSizeChange={(_width, height) => { infoSticky.changed(); publishBody("info", { content: height }); }} testID="detail-tab-info-scroll">
                   <ScrollStickyContext.Provider value={infoSticky.value}>
                     {info.map((section, index) => sectionView(section, index > 0))}
                   </ScrollStickyContext.Provider>
                 </ScrollView>
               </View>
               <View style={props.touch ? { flex: 1, minHeight: 0, display: tab === "messages" ? "flex" : "none" } : { position: "absolute", inset: 0, ...({ visibility: tab === "messages" ? "visible" : "hidden" } as object) }}>
-                <ScrollView key={`${card.id}-messages`} ref={messagesSticky.ref} style={{ flex: 1 }} {...detailScrollProps("inset")} scrollEventThrottle={16} onScroll={(event) => publishBody("messages", scrollEdgePatch(event.nativeEvent))} onLayout={(event) => publishBody("messages", { viewport: event.nativeEvent.layout.height })} onContentSizeChange={(_width, height) => { messagesSticky.changed(); publishBody("messages", { content: height }); }} testID="detail-tab-messages-scroll">
+                <ScrollView key={`${searchMessageKey(card)}-messages`} ref={tabScrollRef} style={{ flex: 1 }} {...detailScrollProps("inset")} scrollEventThrottle={16} onScroll={(event) => publishBody("messages", scrollEdgePatch(event.nativeEvent))} onLayout={(event) => publishBody("messages", { viewport: event.nativeEvent.layout.height })} onContentSizeChange={(_width, height) => { messagesSticky.changed(); publishBody("messages", { content: height }); }} testID="detail-tab-messages-scroll">
                   <ScrollStickyContext.Provider value={messagesSticky.value}>
                     {messages.map((section, index) => sectionView(section, index > 0))}
                     {pendingQuestions}
@@ -642,7 +676,7 @@ function TaskDetailContent(given: TaskDetailCardsProps) {
       <View testID={props.testID ?? "detail-cards"} style={[detailCardFrame(tokens), { flex: 1, minHeight: 0, flexDirection: "row" }]}>
         {/* Plain views share the width (a ScrollView's own flex is not honoured on iOS); each scroll fills its half. */}
         <View style={{ flex: 1.2, minWidth: 0 }}>
-          <ScrollView key={`${card.id}-head`} ref={headSticky.ref} style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 4 }} {...detailScrollProps("inset")} onContentSizeChange={headSticky.changed} testID="detail-column-head">
+          <ScrollView key={`${searchMessageKey(card)}-head`} ref={headSticky.ref} style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 4 }} {...detailScrollProps("inset")} onContentSizeChange={headSticky.changed} testID="detail-column-head">
             <ScrollStickyContext.Provider value={headSticky.value}>
               <DetailHeader {...props} m={m} tokens={tokens} now={now} time={time} gutter={gutter} />
               {leftSections.map((section) => sectionView(section, true))}
@@ -651,7 +685,7 @@ function TaskDetailContent(given: TaskDetailCardsProps) {
         </View>
         <View style={{ width: StyleSheet.hairlineWidth, marginVertical: 12, backgroundColor: tokens.card.border }} />
         <View style={{ flex: 1, minWidth: 0 }}>
-          <ScrollView key={`${card.id}-sections`} ref={sectionsSticky.ref} style={{ flex: 1 }} contentContainerStyle={{ paddingTop: 2, paddingBottom: 4 }} {...detailScrollProps("inset")} onContentSizeChange={sectionsSticky.changed} testID="detail-column-sections">
+          <ScrollView key={`${searchMessageKey(card)}-sections`} ref={sectionsSticky.ref} style={{ flex: 1 }} contentContainerStyle={{ paddingTop: 2, paddingBottom: 4 }} {...detailScrollProps("inset")} onContentSizeChange={sectionsSticky.changed} testID="detail-column-sections">
             <ScrollStickyContext.Provider value={sectionsSticky.value}>
               {rightOrder.map((section, index) => sectionView(section, index > 0))}
               {pendingQuestions}
@@ -665,7 +699,7 @@ function TaskDetailContent(given: TaskDetailCardsProps) {
     <View testID={props.testID ?? "detail-cards"} style={[detailCardFrame(tokens), props.scrollBody ? { flexShrink: 1, minHeight: 0 } : null]}>
       <DetailHeader {...props} m={m} tokens={tokens} now={now} time={time} />
       {props.scrollBody ? (
-        <ScrollView key={card.id} ref={bodySticky.ref} style={{ flexGrow: 0, flexShrink: 1 }} contentContainerStyle={{ paddingBottom: 4 }} {...detailScrollProps("inset")} onContentSizeChange={bodySticky.changed} testID="detail-body-scroll">
+        <ScrollView key={searchMessageKey(card)} ref={bodySticky.ref} style={{ flexGrow: 0, flexShrink: 1 }} contentContainerStyle={{ paddingBottom: 4 }} {...detailScrollProps("inset")} onContentSizeChange={bodySticky.changed} testID="detail-body-scroll">
           <ScrollStickyContext.Provider value={bodySticky.value}>
             {sections}
             {pendingQuestions}
@@ -838,7 +872,8 @@ function DetailStatusRow(props: Inner & { fixed?: boolean }) {
 function DetailHeader(props: Inner & { hideStatus?: boolean }) {
   const { card, m, tokens, touch = false } = props;
   const { hovered: backHovered, hoverProps: backHoverProps } = useHover();
-  const titleUpdate = useTitleUpdateState(props.titleUpdates, card.id);
+  const effectiveTitleUpdates = card.subagent ? undefined : props.titleUpdates;
+  const titleUpdate = useTitleUpdateState(effectiveTitleUpdates, card.id);
   const streamedTitle = titleUpdate.state === "running" ? titleUpdate.text?.replace(/\s+/g, " ").trim() : undefined;
   const shownTitle = useRevealedTitle(streamedTitle || (titleUpdate.state === "done" ? titleUpdate.title : card.title), Boolean(streamedTitle) || titleUpdate.state === "done");
   const updatingTitle = titleUpdate.state === "running" || titleUpdate.state === "done" && shownTitle !== titleUpdate.title || titleUpdate.state === "idle" && shownTitle !== card.title;
@@ -847,14 +882,17 @@ function DetailHeader(props: Inner & { hideStatus?: boolean }) {
   const titleOpen = foldedTitle.id === card.id && foldedTitle.open;
   const titleLine = Math.round(HOST_LINE.base * useTasksFontScale());
   useEffect(() => {
-    if (titleUpdate.state === "done" && shownTitle === titleUpdate.title) props.titleUpdates?.showUndo(card.id);
-  }, [titleUpdate, shownTitle, card.id, props.titleUpdates]);
+    if (titleUpdate.state === "done" && shownTitle === titleUpdate.title) effectiveTitleUpdates?.showUndo(card.id);
+  }, [titleUpdate, shownTitle, card.id, effectiveTitleUpdates]);
   const cardText = cardStrings(props.language);
   const { pair } = cardText.hint;
   const small = F.sm;
   const chipFont = F.sm * (11 / 12);
   const iconSize = props.compact ? 12 : 11;
   const chipHeight = props.compact ? TOUCH_CARD.chip : DETAIL_CARD.chip;
+  const { host } = card;
+  const badge = host?.badge ?? DEFAULT_HOST_BADGE;
+  const hostColors = host?.online ? hostPillColors(tokens, badge.color) : null;
   const hero = detailHero(card);
   const questionInHeader = props.questionActionsInHeader === true && !!props.onPermission && requestInSection(card, props.permissionButtons ?? []);
   const mode = card.modeLabel ? modeIcon(card.provider, card.modeLabel) : null;
@@ -1019,10 +1057,26 @@ function DetailHeader(props: Inner & { hideStatus?: boolean }) {
               </FoldedText>}
         </View>
         <View pointerEvents="box-none" style={{ position: "absolute", right: 0, top: 0 }}>
-          <TitleUndo agentId={card.id} control={props.titleUpdates} tokens={tokens} language={props.language} touch={touch} fadeColor={tokens.card.background} unifiedHover />
+          <TitleUndo agentId={card.id} control={effectiveTitleUpdates} tokens={tokens} language={props.language} touch={touch} fadeColor={tokens.card.background} unifiedHover />
         </View>
       </View>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 8 }} testID="detail-agent">
+        {host && badge.display !== "hidden" ? (
+          <Chip
+            tokens={tokens}
+            compact={props.compact}
+            height={chipHeight}
+            font={chipFont}
+            muted
+            colors={hostColors}
+            lead={<Icon name={badge.glyph} size={iconSize} color={hostColors?.icon ?? tokens.foregroundMuted} />}
+            text={badge.display === "name" ? host.label : null}
+            suffix={host.online ? undefined : cardText.hostOffline}
+            accessibilityLabel={host.online ? host.label : `${host.label} ${cardText.hostOffline}`}
+            tip={hostHint(host, cardText)}
+            testID="detail-host"
+          />
+        ) : null}
         <Chip
           tokens={tokens}
           compact={props.compact}
@@ -1369,7 +1423,7 @@ function Section(props: SectionProps) {
   }
   if (!props.translationAgentId || read?.prompt.state !== "ready") return <SectionContent {...props} />;
   return <InlineTranslation agentId={props.translationAgentId} kind={props.section === "message" ? "assistant_message" : "user_message"}
-    text={read.prompt.text} streaming={props.section === "message" && props.replyStreaming}>
+    text={props.section === "message" ? read.prompt.text : bridgeOwnText(read.prompt.text)} streaming={props.section === "message" && props.replyStreaming}>
     {(translation) => <SectionContent {...props} translation={translation} />}
   </InlineTranslation>;
 }
@@ -1947,12 +2001,12 @@ function Subtasks(props: Inner) {
   const touch = m.touch;
   const row = (child: TaskChild) => (
         <SubtaskRow
-          key={child.id}
+          key={`${child.kind ?? "agent"}:${child.id}`}
           tokens={tokens}
           theme={props.theme}
           language={props.language}
           child={child}
-          titleUpdates={props.titleUpdates}
+          titleUpdates={child.kind === "provider" ? undefined : props.titleUpdates}
           touch={props.touch === true || Platform.OS !== "web"}
           backdrop={tokens.card.background}
           unifiedUndo
@@ -1964,7 +2018,7 @@ function Subtasks(props: Inner) {
           pressTip={child.kind === "provider" ? cardText.openParentTab : words.locate}
           openTip={child.kind === "provider" ? cardText.openParentTab : props.strings.openTab}
           onPress={subtaskPress(props, child)}
-          onContextMenu={props.onSubtaskMenu ? (point) => props.onSubtaskMenu?.(child.id, point) : undefined}
+          onContextMenu={props.onSubtaskMenu ? (point) => props.onSubtaskMenu?.(child.id, point, child.kind === "provider" ? card.id : null) : undefined}
           onLongPress={touch && props.onOpen ? () => openOnHost(child.kind === "provider" ? card.id : child.id, card, props.onOpen) : undefined}
           onOpen={props.onOpen ? () => openOnHost(child.kind === "provider" ? card.id : child.id, card, props.onOpen) : undefined}
         />
@@ -2085,6 +2139,13 @@ function TimelineTextBody(props: Inner & {
     return imageBatch.length ? { ...paths, agentId: props.card.id, imageBatch } : paths;
   }, [paths, reply, codex, props.card.id, props.card.subagent]);
   const renderText = useMemo(() => query ? (text: string) => highlightText(text, query, tokens.isDark) : undefined, [query, tokens.isDark]);
+  // A user message the Feishu bridge wrote into shows the user's words; its rules fold to one row.
+  const userText = id !== "detail-message" && first?.prompt.state === "ready" ? first.prompt.text : null;
+  const bridge = useMemo(() => userText ? parseBridgePrompt(userText) : null, [userText]);
+  const [bridgeOpen, setBridgeOpen] = useState(false);
+  const [bridgeSearchFold, setBridgeSearchFold] = useState({ query: "", closed: false });
+  const bridgeHit = !!query && !!bridge && bridge.appendix.toLowerCase().includes(query.toLowerCase());
+  const bridgeExpanded = bridgeHit ? !(bridgeSearchFold.query === query && bridgeSearchFold.closed) : bridgeOpen;
   if (!first) return null;
   const tabletSidebar = props.touch === true && props.tabs === true && Math.min(window.width, window.height) >= DETAILS_BREAKPOINTS.drawerEnter;
   const font = Math.round(prose.typography.content.size * (tabletSidebar ? 1 : 0.9) * adjustment);
@@ -2110,12 +2171,22 @@ function TimelineTextBody(props: Inner & {
     );
   }
   const translated = inlineTranslationText(props.translation);
-  const text = translated ?? prompt.text;
+  const text = translated ?? (bridge ? bridge.own : prompt.text);
   const translationStreaming = inlineTranslationStreaming(props.translation);
-  const lines = errorLines(text);
-  const long = lines.length > PROMPT_LINES || text.length > 600;
-  const markdown = <PathContext.Provider value={imagePaths}>
-    <MarkdownView text={text} codexDirectives={codex} streaming={streaming || translationStreaming} renderText={renderText} tokens={prose} variant={preferences.markdownVariant} compact={props.touch === true} size={font} onRevealPath={paths.reveal} />
+  const bridgeNote = bridge ? (
+    <View style={bridge.kind === "handoff" ? { marginBottom: text ? 6 : 0 } : { marginTop: text ? 6 : 0 }}>
+      <BridgeNote prompt={bridge} language={props.language} expanded={bridgeExpanded} testID={`${id}-bridge`}
+        onToggle={() => bridgeHit ? setBridgeSearchFold({ query, closed: bridgeExpanded }) : setBridgeOpen((was) => !was)}
+        color={tokens.foregroundMuted} pressedFill={props.theme.colors.surface2} fontFamily={prose.fontUi} size={font}
+        renderText={renderText} touch={props.touch === true} />
+    </View>
+  ) : null;
+  const renderBody = (body: string) => (
+    <MarkdownView text={body} codexDirectives={codex} assistantReply={id === "detail-message"} tone={id === "detail-message" ? "default" : "user"} streaming={streaming || translationStreaming} renderText={renderText} tokens={prose} variant={preferences.markdownVariant} compact={props.touch === true} size={font} onRevealPath={paths.reveal} />
+  );
+  const uploads = userText && text.includes("Uploaded file:");
+  const markdown = <PathContext.Provider value={uploads ? { ...paths, agentId: props.card.id } : imagePaths}>
+    {uploads ? renderPromptImages(text, prose, renderBody) : renderBody(text)}
   </PathContext.Provider>;
   return (
     <View style={{ paddingHorizontal: 6, paddingTop: 4 }}>
@@ -2123,14 +2194,13 @@ function TimelineTextBody(props: Inner & {
         {props.flash ? (
           <Animated.View pointerEvents="none" testID={`${id}-flash`} style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, borderRadius: 8, backgroundColor: props.theme.colors.accent, opacity: flashOpacity }} />
         ) : null}
-        <FoldedText
+        {bridge?.kind === "handoff" ? bridgeNote : null}
+        {!bridge || text ? <FoldedText
           id={id}
           language={props.language}
           tokens={tokens}
           line={line}
           limit={PROMPT_LINES}
-          total={lines.length}
-          long={long}
           expanded={expanded}
           fadeColor={tokens.card.background}
           touch={props.touch}
@@ -2143,7 +2213,8 @@ function TimelineTextBody(props: Inner & {
               </SelectionTranslationScope>
             ) : markdown}
           </HoverPreviewContext.Provider>
-        </FoldedText>
+        </FoldedText> : null}
+        {bridge && bridge.kind !== "handoff" ? bridgeNote : null}
       </View>
       {streaming ? <ReplyLoading tokens={tokens} language={props.language} /> : null}
       {props.waitingAfter ? <ReplyLoading tokens={tokens} language={props.language} waiting id="detail-human-working" /> : null}

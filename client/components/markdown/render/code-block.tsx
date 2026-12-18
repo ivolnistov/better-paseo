@@ -9,6 +9,7 @@ import { codeSurface } from "../../host-font-escape";
 import { codeLanguage, fenceClosed, isTextFence } from "./text";
 import { FeishuDecisionCard, parseFeishuDecision } from "./feishu-decision";
 import { MarkdownCodePreview } from "./code-preview";
+import { HtmlCodePreview, isHtmlOrSvgFence, MermaidDiagramBlock } from "./html-code-preview";
 import { selectionColorProps } from "../../text-selection";
 
 function lineCount(code: string): number {
@@ -60,7 +61,8 @@ export function CodeBlock({
 
   const closed = !open || token.codeBlockStyle === "indented" || fenceClosed(token.raw);
 
-  if (context.replyGutter !== undefined) {
+  // Any assistant reply: the timeline's, and the Tasks details' and question note's.
+  if (context.replyGutter !== undefined || context.assistantReply === true) {
     const decision = parseFeishuDecision(token);
     if (decision) return <FeishuDecisionCard decision={decision} source={token.text} context={context} />;
   }
@@ -69,8 +71,13 @@ export function CodeBlock({
   const Frame = collapseCode && variant === "compact" ? FadeIn : View;
   return (
     <Frame style={styles.codeBlock}>
-      {(lang.toLowerCase() === "mermaid" || (lang.toLowerCase() === "math" && token.text.trim() !== "")) && closed ? (
+      {lang.toLowerCase() === "mermaid" && closed ? (
+        <MermaidDiagramBlock raw={token.raw} code={token.text} context={context} />
+      ) : lang.toLowerCase() === "math" && token.text.trim() !== "" && closed ? (
         <Markdown>{token.raw}</Markdown>
+      ) : isHtmlOrSvgFence(lang) ? (
+        <HtmlCodePreview code={token.text} language={language} context={context} closed={closed}
+          showLineNumbers={metrics.codeLineNumbersFrom > 0 && lines >= metrics.codeLineNumbersFrom} />
       ) : isTextFence(lang) ? (
         <MarkdownCodePreview code={token.text} language={language} context={context} closed={closed}
           showLineNumbers={metrics.codeLineNumbersFrom > 0 && lines >= metrics.codeLineNumbersFrom} />

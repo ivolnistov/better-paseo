@@ -43,20 +43,24 @@ it.skipIf(!runnable)("shows a Markdown file card with its size and runs its acti
     const nextImage = "build output/next.png";
     fs.copyFileSync(path.resolve(__dirname, "../../assets/icon.png"), path.join(cwd, firstImage));
     fs.copyFileSync(path.resolve(__dirname, "../../assets/editor-marks/vscode.png"), path.join(cwd, nextImage));
-    const html = path.join(directory, "report page.html");
+    // Workspace files go straight to the host file panel, regardless of size.
+    const html = path.join(daemon.home, "report page.html");
+    const preview = path.join(daemon.home, "preview.html");
+    fs.writeFileSync(preview, "<!doctype html>" + " ".repeat(2 * 1024 * 1024) + "<input value='ab'><p>Preview body</p>");
     const configDirectory = path.join(cwd, ".config");
     fs.mkdirSync(configDirectory);
     const homeConfig = `~/${path.relative(homedir(), configDirectory)}/config`;
     fs.writeFileSync(path.join(configDirectory, "config"), Buffer.alloc(1024));
     fs.mkdirSync(path.join(directory, "verification.xcresult"));
     fs.writeFileSync(path.join(directory, "notes.md"), "# Sidebar report");
-    fs.writeFileSync(html, "<title>Report</title>");
+    // Above 10 MB, desktop links still open in the external browser.
+    fs.writeFileSync(html, "<title>Report</title>" + " ".repeat(10 * 1024 * 1024));
     fs.writeFileSync(file, "");
     fs.truncateSync(file, 198 * 1024 * 1024);
     connection = await connect(daemon.host, "better-paseo-file-link");
     const agent = await connection.api.agents.create({
       config: { provider: "bp-footer/footer" }, cwd, title: "File card",
-      prompt: `reply:打开[插件首页预览](build%20output/app%20release.apk)，请在[我的工单](https://example.com/)查看_[Report](build%20output/report%20page.html)_已提交至[\`abcdef0\`](https://github.com/example/project/commit/abcdef0)。[Results](build%20output/verification.xcresult)，[Notes](build%20output/notes.md)。配置位于\`${homeConfig}\`。`,
+      prompt: `reply:打开[插件首页预览](build%20output/app%20release.apk)，请在[我的工单](https://example.com/)查看_[Report](${encodeURI(html)})_已提交至[\`abcdef0\`](https://git.fixture-forge.dev/example/project/commit/abcdef0)。[Results](build%20output/verification.xcresult)，[Notes](build%20output/notes.md)。[Preview](${encodeURI(preview)})。配置位于\`${homeConfig}\`。`,
     });
 
     browser = await launchChrome();
@@ -80,14 +84,19 @@ it.skipIf(!runnable)("shows a Markdown file card with its size and runs its acti
     expect(fileMargins.every((value) => parseFloat(value) > 0)).toBe(true);
     await page.keyboard.press("ControlOrMeta+c");
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("打开插件首页预览，");
-    const { fragments, originalStyle } = await link.evaluate((element) => {
+    const originalStyle = await link.evaluate((element) => {
+      window.getSelection()!.removeAllRanges();
       const paragraph = element.parentElement!;
       const originalStyle = paragraph.style.cssText;
       paragraph.style.display = "block";
       paragraph.style.width = "7em";
-      const fragments = Array.from(element.getClientRects(), ({ left, right, top, bottom }) => ({ left, right, top, bottom }));
-      return { fragments, originalStyle };
+      return originalStyle;
     });
+    // Reflow can move the first link above the visible part of a bottom-aligned reply.
+    await link.evaluate((node) => node.scrollIntoView({ block: "center", behavior: "instant" }));
+    await link.scrollIntoViewIfNeeded();
+    const fragments = await link.evaluate((element) =>
+      Array.from(element.getClientRects(), ({ left, right, top, bottom }) => ({ left, right, top, bottom })));
     expect(fragments.length).toBeGreaterThan(1);
     const card = page.getByRole("dialog", { name: filename, exact: true });
     for (const fragment of [fragments[0]!, fragments[1]!]) {
@@ -100,6 +109,8 @@ it.skipIf(!runnable)("shows a Markdown file card with its size and runs its acti
     await card.getByText("198 MB", { exact: true }).waitFor();
     const displayPath = `~/${path.relative(homedir(), file)}`;
     expect(await card.getByText(displayPath, { exact: true }).isVisible()).toBe(true);
+    // A browser has no desktop daemon, even over a loopback connection.
+    expect(await card.getByRole("button").count()).toBe(2);
     const copy = card.getByRole("button", { name: "Copy path" });
     await copy.hover();
     // Crossing the gap must cancel the close timer, even if the reader pauses.
@@ -119,7 +130,10 @@ it.skipIf(!runnable)("shows a Markdown file card with its size and runs its acti
     await configCard.getByRole("button", { name: "Copy path" }).click();
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(homeConfig);
     await page.keyboard.press("Escape");
-    await page.getByRole("link", { name: html, exact: true }).click();
+    const htmlLink = page.getByRole("link", { name: html, exact: true });
+    expect(await htmlLink.evaluate(element => getComputedStyle(element, "::after").maskImage)).toContain("image/svg+xml");
+    expect(await htmlLink.textContent()).toBe("Report");
+    await htmlLink.click();
     await expect.poll(() => fs.readFileSync(opened, "utf8").trimEnd().split("\n")).toEqual([
       "-a", expect.stringMatching(/\.app$/), pathToFileURL(html).href,
     ]);
@@ -143,6 +157,24 @@ it.skipIf(!runnable)("shows a Markdown file card with its size and runs its acti
     const webCard = page.getByRole("dialog", { name: "example.com", exact: true });
     await webCard.getByRole("button", { name: "Open in browser" }).waitFor();
     expect(await webCard.getByRole("button", { name: "Copy link" }).isVisible()).toBe(true);
+    // A web host has no side browser. Record opens without navigating away from the test.
+    const opens = await page.evaluateHandle(() => {
+      const urls: string[] = [];
+      window.open = (url) => {
+        urls.push(String(url));
+        return null;
+      };
+      window.getSelection()?.removeAllRanges();
+      return urls;
+    });
+    await site.click();
+    await page.mouse.move(0, 0);
+    await site.hover();
+    await webCard.locator('[data-slot="path"]').click();
+    await page.mouse.move(0, 0);
+    await site.hover();
+    await webCard.getByRole("button", { name: "Open in browser" }).click();
+    expect(await opens.jsonValue()).toEqual(Array(3).fill("https://example.com/"));
     await page.setViewportSize({ width: 1800, height: 1050 });
     await page.goto(`${web.url}/h/${serverId}/plugin/better-paseo/surface/tasks`);
     await page.getByTestId(`task-card-${agent.id}`).click();
@@ -155,10 +187,55 @@ it.skipIf(!runnable)("shows a Markdown file card with its size and runs its acti
     fs.unlinkSync(opened);
     await panel.getByRole("button", { name: "Open containing folder" }).click();
     await expect.poll(() => fs.existsSync(opened) && fs.readFileSync(opened, "utf8").trimEnd()).toBe(directory);
-    await panel.getByRole("button", { name: "Close details" }).click();
+    await panel.getByTestId("details-floating").getByRole("button", { name: "Close details" }).click();
     await reply.getByRole("link", { name: path.join(directory, "notes.md"), exact: true }).click();
     await panel.getByText("Sidebar report", { exact: true }).waitFor();
-    await panel.getByRole("button", { name: "Close details" }).click();
+    const floating = panel.getByTestId("details-floating");
+    const handle = floating.getByTestId("details-handle");
+    const available = (await panel.boundingBox())!.height - 12;
+    const height = async () => (await floating.boundingBox())!.height;
+    await expect.poll(height).toBeCloseTo(Math.round(available * 0.5), 0);
+    await handle.click();
+    await expect.poll(height).toBeCloseTo(Math.round(available - 24), 0);
+    await handle.click();
+    await expect.poll(height).toBeCloseTo(Math.round(available * 0.5), 0);
+    await handle.hover();
+    const grip = (await handle.boundingBox())!;
+    const x = grip.x + grip.width / 2;
+    await page.mouse.move(x, grip.y + grip.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(x, grip.y + 160, { steps: 15 });
+    await page.mouse.up();
+    await panel.waitFor({ state: "hidden", timeout: 3000 });
+    await reply.getByRole("link", { name: path.join(directory, "notes.md"), exact: true }).click();
+    await floating.waitFor();
+    await panel.getByTestId("details-outside").click({ position: { x: 40, y: 24 } });
+    await panel.waitFor({ state: "hidden", timeout: 3000 });
+    const previewLink = reply.getByRole("link", { name: preview, exact: true });
+    for (const inside of [false, true]) {
+      for (const key of ["Escape", "Backspace"]) {
+        await previewLink.click();
+        const frame = panel.frameLocator("iframe");
+        await frame.getByText("Preview body").waitFor();
+        if (!inside && key === "Escape") {
+          await expect.poll(height).toBeCloseTo(Math.round(available * 0.5), 0);
+          const before = (await panel.locator("iframe").boundingBox())!.height;
+          await handle.click();
+          await expect.poll(height).toBeCloseTo(Math.round(available - 24), 0);
+          expect((await panel.locator("iframe").boundingBox())!.height).toBeGreaterThan(before);
+        }
+        if (inside) {
+          const field = frame.locator("input");
+          await field.press("End");
+          await field.press("Backspace");
+          expect(await field.inputValue()).toBe("a");
+          await frame.getByText("Preview body").click();
+        }
+        await page.keyboard.press(key);
+        await panel.waitFor({ state: "hidden", timeout: 3000 });
+        await previewLink.waitFor();
+      }
+    }
     const report = reply.getByRole("link", { name: html, exact: true });
     await report.hover();
     await page.getByRole("dialog", { name: path.basename(html), exact: true }).waitFor();
@@ -176,7 +253,7 @@ it.skipIf(!runnable)("shows a Markdown file card with its size and runs its acti
     await webCard.waitFor({ state: "hidden" });
     const commit = reply.getByRole("link", { name: "abcdef0" });
     await commit.hover();
-    await page.getByRole("dialog", { name: "github.com", exact: true }).waitFor();
+    await page.getByRole("dialog", { name: "git.fixture-forge.dev", exact: true }).waitFor();
     const underline = await commit.evaluate((element) => {
       const label = element.querySelector("[data-bclinklabel]")!;
       const chip = label.querySelector("[data-pmono]")!;
@@ -189,8 +266,8 @@ it.skipIf(!runnable)("shows a Markdown file card with its size and runs its acti
     });
     expect(underline.chipBackground).toBe("none");
     expect(underline.gap).toBeGreaterThanOrEqual(2);
-    const github = page.getByRole("dialog", { name: "github.com", exact: true });
-    const favicon = github.locator("img.icon");
+    const forge = page.getByRole("dialog", { name: "git.fixture-forge.dev", exact: true });
+    const favicon = forge.locator("img.icon");
     const inline = page.getByRole("link", { name: "abcdef0" });
     for (const colorScheme of ["dark", "light"] as const) {
       await page.mouse.move(0, 0);
@@ -203,9 +280,9 @@ it.skipIf(!runnable)("shows a Markdown file card with its size and runs its acti
       await inline.hover();
       const style = await favicon.evaluate((image) => {
         const css = getComputedStyle(image);
-        return [css.backgroundColor, css.width, css.height];
+        return [css.backgroundColor, css.width, css.height, css.borderRadius];
       });
-      expect(style).toEqual([dark ? "rgb(180, 184, 189)" : "rgba(0, 0, 0, 0)", "16px", "16px"]);
+      expect(style).toEqual([dark ? "rgb(180, 184, 189)" : "rgba(0, 0, 0, 0)", "16px", "16px", "50%"]);
     }
     await page.emulateMedia({ colorScheme: "dark" });
     await page.goto(`${web.url}/h/${serverId}/plugin/better-paseo/surface/tasks`);

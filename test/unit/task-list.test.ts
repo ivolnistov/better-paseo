@@ -116,6 +116,16 @@ afterEach(() => {
 
 describe("in the details panel", () => {
   it.each([
+    ["ios", 1, 15], ["android", 1, 15],
+    ["ios", 1.25, 19], ["android", 1.25, 19],
+  ] as const)("scales %s task titles from 15pt at %s", (os, scale, size) => {
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = os;
+    const root = mount(React.createElement(TextZoomContext.Provider, { value: { scale } },
+      React.createElement(TaskList, { data, tokens, full: true, compact: true }))).root;
+    expect(titles(root).map((node) => flat(node.props.style).fontSize)).toEqual([size, size, size]);
+  });
+
+  it.each([
     [0, tokens.typography.block.label.size],
     [20, 20],
     [{ scale: 1.5 }, Math.round(tokens.typography.block.label.size * 1.5)],
@@ -151,11 +161,8 @@ describe("a tapped task title", () => {
     act(() => task().props.onPressOut());
     act(() => task().props.onPress());
     expect(task().props.accessibilityState.expanded).toBe(true);
-    if (theme.isDark) {
-      expect(cell(LONG)).toMatchObject({ backgroundColor: "rgba(244, 244, 245, 0.16)", borderRadius: radiusV2.block });
-    } else {
-      expect(cell(LONG).backgroundColor).toBeUndefined();
-    }
+    // The fill is press feedback only; an expanded title keeps no highlight.
+    expect(cell(LONG).backgroundColor).toBeUndefined();
     act(() => task().props.onPress());
     expect(task().props.accessibilityState.expanded).toBe(false);
     expect(cell(LONG).backgroundColor).toBeUndefined();

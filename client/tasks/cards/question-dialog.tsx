@@ -1,7 +1,7 @@
 import { pluginRoot } from "../../components/focus-ring";
 import { SHEET_EDGE, SHEET_SURFACE_BLEED, sheetFooterStyle } from "../../ui/tokens/sheet";
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { ActivityIndicator, Keyboard, Platform, Pressable, View, type StyleProp, type ViewStyle } from "react-native";
+import { ActivityIndicator, Keyboard, Platform, Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, Modal, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { questionRequestKey, type QuestionDialogState, type QuestionDialogStore } from "../actions/question-dialog";
@@ -13,7 +13,7 @@ import { cardStrings } from "./strings";
 import type { TasksLanguage } from "../i18n";
 import { ProjectIcon } from "./project-icon";
 import { StatusIcon } from "./status-icon";
-import { BrandMark, branchPillColors, hostPillColors, neutralPillColors } from "./brand-mark";
+import { agentPillColors, BrandMark, branchPillColors, hostPillColors, neutralPillColors } from "./brand-mark";
 import { taskTokens, type TaskTokens } from "./tokens";
 import { DEFAULT_HOST_BADGE } from "../board/host-badges";
 import { useQuestionContext, type QuestionContext } from "../data/question-context";
@@ -25,6 +25,7 @@ import { branchHint, hintLines, hostHint } from "./pill-hints";
 import { liftStyle, scaleStyle, surfaceLift } from "./surface-lift";
 import { webTransition } from "./action-style";
 import { useHover } from "../../ui/use-hover";
+import { hoverFill } from "../hover-fill";
 import { useCopy } from "../../ui/use-copy";
 import { toolbarLabel } from "../../i18n/toolbar-strings";
 import { PreferenceSyncSlot } from "../../state/preference-sync-slot";
@@ -36,14 +37,16 @@ import { InlineTranslateButton, InlineTranslationNotice } from "../../translatio
 export function TaskQuestionDialog(props: {
   store: QuestionDialogStore;
   cardById(id: string): TaskCard | undefined;
-  /** The question's task on its host (`hostKeyOf`), on the all-hosts board, where `cardById` shows one host's card for an id two hosts share. */
-  cardOn?(id: string, host: string | null): TaskCard | undefined;
+  /** The question's exact task on its host (`hostKeyOf`), matching `subagentParentId` (`null` for real tasks, parent id for subagents). */
+  cardOn?(id: string, host: string | null, subagentParentId?: string | null): TaskCard | undefined;
   submit(state: QuestionDialogState): Promise<void>;
   theme: PluginTheme;
   language: TasksLanguage;
   compact?: boolean;
   onOpen?(id: string, via?: TaskHost): void;
   cards?: TaskCard[];
+  /** Reads the latest committed list of asking cards after an async submit completes (so closed questions are skipped). */
+  latestCards?(): readonly TaskCard[] | undefined;
   /** Reads the agent's note above the question; none without it. */
   paseo?: Parameters<typeof useQuestionContext>[0];
 }) {
@@ -51,23 +54,25 @@ export function TaskQuestionDialog(props: {
   if (!key) return null;
   const state = props.store.get();
   const cards = props.cards ?? [];
-  const index = cards.findIndex((card) => card.id === state?.agentId && sameHost(card, state));
+  const index = cards.findIndex((card) => card.id === state?.agentId && sameHost(card, state) && (card.subagent ? (card.parent?.id ?? "") : null) === (state?.subagentParentId ?? null));
+  const paged = cards.length > 1 && index >= 0;
   return <Modal title={cardStrings(props.language).questions.title} open onOpenChange={(open) => { if (!open) props.store.close(); }}>
     <Modal.Content scrollable={false} contentContainerStyle={{ flex: 1, minHeight: 0, padding: 0, gap: 0 }}>
-      {cards.length > 1 && index >= 0 ? <View {...pluginRoot} testID="task-question-card-pager" style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, padding: 8 }}>
+      {/* The pager keeps 8 pt to the header's line above and, with the content's top trimmed to match, 8 pt to the task card below. */}
+      {paged ? <View {...pluginRoot} testID="task-question-card-pager" style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, paddingHorizontal: 8, paddingTop: 8 }}>
         <HoverControl base={props.theme.colors.surface0} foreground={props.theme.colors.foreground} testID="task-question-previous-card" accessibilityRole="button" accessibilityLabel={props.language === "zh" ? "上一个任务" : "Previous task"} disabled={index === 0 || state?.pending} onPress={() => props.store.open(cards[index - 1]!)}><Icon name="ChevronLeft" size={18} color={props.theme.colors.foregroundMuted} /></HoverControl>
         <Text style={{ color: props.theme.colors.foregroundMuted }}>{props.language === "zh" ? `任务 ${index + 1} / ${cards.length}` : `Task ${index + 1} / ${cards.length}`}</Text>
         <HoverControl base={props.theme.colors.surface0} foreground={props.theme.colors.foreground} testID="task-question-next-card" accessibilityRole="button" accessibilityLabel={props.language === "zh" ? "下一个任务" : "Next task"} disabled={index === cards.length - 1 || state?.pending} onPress={() => props.store.open(cards[index + 1]!)}><Icon name="ChevronRight" size={18} color={props.theme.colors.foregroundMuted} /></HoverControl>
       </View> : null}
       <TranslationSettingsParentCloseContext.Provider value={props.store.close}>
         <PreferenceSyncSlot />
-        <QuestionDialogContent key={key} {...props} requestKey={key} />
+        <QuestionDialogContent key={key} {...props} requestKey={key} paged={paged} />
       </TranslationSettingsParentCloseContext.Provider>
     </Modal.Content>
   </Modal>;
 }
 
-function QuestionDialogContent(props: Parameters<typeof TaskQuestionDialog>[0] & { requestKey: string }) {
+function QuestionDialogContent(props: Parameters<typeof TaskQuestionDialog>[0] & { requestKey: string; paged: boolean }) {
   const state = useSyncExternalStore(props.store.subscribe, props.store.get, props.store.get);
   if (!state || state.key !== props.requestKey) return null;
   return <QuestionDialogBody {...props} state={state} />;
@@ -157,11 +162,12 @@ function QuestionHostPill(props: { host: TaskHost; tokens: TaskTokens; meta: { f
   );
 }
 
-function QuestionDialogBody(props: Parameters<typeof TaskQuestionDialog>[0] & { state: QuestionDialogState; inline?: boolean; context?: { context: QuestionContext; retry(): void } | null }) {
+function QuestionDialogBody(props: Parameters<typeof TaskQuestionDialog>[0] & { state: QuestionDialogState; inline?: boolean; paged?: boolean; context?: { context: QuestionContext; retry(): void } | null }) {
   const state = props.state;
-  // A same-id card of another host is not this question's: no title, translation or Open from it.
-  const found = props.cardOn ? props.cardOn(state.agentId, hostKeyOf(state)) : props.cardById(state.agentId);
-  const card = found && sameHost(found, state) ? found : undefined;
+  // A same-id card of another host or a different real/subagent identity is not this question's: no title, translation or Open from it.
+  const targetSubParent = state.subagentParentId ?? null;
+  const found = props.cardOn ? props.cardOn(state.agentId, hostKeyOf(state), targetSubParent) : props.cardById(state.agentId);
+  const card = found && sameHost(found, state) && (found.subagent ? (found.parent?.id ?? "") : null) === targetSubParent ? found : undefined;
   // Translations run on this plugin's server, which knows its own host's agents only.
   const translationAgentId = card && !remoteCard(card) ? card.subagent ? card.parent?.id : card.id : undefined;
   // The dialog reads the note itself, from the daemon that runs the agent; the details pass theirs in.
@@ -196,7 +202,7 @@ function QuestionDialogBody(props: Parameters<typeof TaskQuestionDialog>[0] & { 
     strings.hint.pair(strings.hint.model, [card.providerLabel, card.modelLabel].filter(Boolean).join(" ")),
     card.thinkingLabel && strings.hint.pair(strings.hint.thinking, card.thinkingLabel),
   ) : undefined;
-  const neutral = neutralPillColors(tokens);
+  const agent = card ? agentPillColors(tokens, card.provider) : neutralPillColors(tokens);
   const branch = branchPillColors(tokens);
   const prose = { fontSize: F.base, lineHeight: HOST_LINE.base, color: colors.foreground };
   const meta = { fontSize: F.sm, lineHeight: HOST_LINE.smRead, color: colors.foregroundMuted };
@@ -204,25 +210,27 @@ function QuestionDialogBody(props: Parameters<typeof TaskQuestionDialog>[0] & { 
   const sheet = !props.inline && Platform.OS !== "web";
   const bleed = sheet ? SHEET_SURFACE_BLEED : null;
   const content = <>
-            {multiple && props.compact ? <View testID="task-question-pager" style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 2 }}>
-              <HoverControl base={colors.surface0} foreground={colors.foreground} {...tipProps(words.previous)} accessibilityRole="button" accessibilityLabel={words.previous} disabled={index === 0} onPress={() => selectQuestion(index - 1)} style={{ width: 36, height: 36, alignItems: "center", justifyContent: "center", opacity: index === 0 ? 0.4 : 1 }}><Icon name="ChevronLeft" size={18} color={colors.foregroundMuted} /></HoverControl>
-              <Text style={[meta, { textAlign: "center" }]}>{words.answered(answered.filter(Boolean).length, answered.length)}</Text>
-              <HoverControl base={colors.surface0} foreground={colors.foreground} {...tipProps(words.next)} accessibilityRole="button" accessibilityLabel={words.next} disabled={index === questions!.length - 1} onPress={() => selectQuestion(index + 1)} style={{ width: 36, height: 36, alignItems: "center", justifyContent: "center", opacity: index === questions!.length - 1 ? 0.4 : 1 }}><Icon name="ChevronRight" size={18} color={colors.foregroundMuted} /></HoverControl>
-            </View> : null}
             {card && !props.inline ? <View testID="task-question-context" style={{ padding: 12, ...bleed, gap: 8, borderRadius: 10, borderWidth: 1, borderColor: tokens.card.border, backgroundColor: tokens.card.background, boxShadow: tokens.card.shadow }}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}><ProjectIcon hostId={card.host?.id} location={card.location} size={16} /><Text numberOfLines={1} style={[meta, { flex: 1 }]}>{[card.location.projectName, card.location.workspaceTitle ?? card.location.workspaceName].filter(Boolean).join(" › ")}</Text>
                 {props.onOpen ? <HoverControl base={colors.surface0} foreground={colors.foreground} testID="task-question-open" accessibilityRole="button" accessibilityLabel={cardStrings(props.language).openTab} onPress={() => openOnHost(card.id, card, props.onOpen)} style={{ width: 28, height: 28, marginVertical: -OPEN_INSET, marginRight: -OPEN_INSET, alignItems: "center", justifyContent: "center", borderWidth: 1, borderRadius: 14, borderColor: "transparent" }}><Icon name="ArrowUpRight" size={16} color={colors.foregroundMuted} /></HoverControl> : null}
               </View>
               <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}><StatusIcon kind={card.status} size={16} height={HOST_LINE.base} theme={props.theme} animated={false} /><Text selectable {...selectionColorProps()} style={[prose, { flex: 1, fontWeight: "600" }]}>{card.title}</Text></View>
-              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}><DialogPill tokens={tokens} language={props.language} copy={card.modelLabel ? { text: card.modelLabel, toast: "Copy model name" } : { text: card.providerLabel, toast: "Copy agent" }} tip={modelHint} testID="task-question-model" accessibilityLabel={[card.providerLabel, card.modelLabel, card.thinkingLabel].filter(Boolean).join(" ")} style={{ backgroundColor: neutral.background }}><BrandMark hostId={card.host?.id} provider={card.provider} size={14} tokens={tokens} /><Text style={[meta, { color: neutral.text }]}>{[card.providerLabel, card.modelLabel, card.thinkingLabel].filter(Boolean).join(" · ")}</Text></DialogPill>
-                {card.location.branch ? <DialogPill tokens={tokens} language={props.language} copy={{ text: card.location.branch, toast: "Copy branch name" }} tip={branchHint(card.location, strings)} testID="task-question-branch" accessibilityLabel={card.location.branch} style={{ backgroundColor: branch.background }}><Icon name="GitBranch" size={14} color={branch.icon} /><Text style={[meta, { color: branch.text }]}>{card.location.branch}</Text></DialogPill> : null}
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
                 {card.host ? <QuestionHostPill host={card.host} tokens={tokens} meta={meta} strings={strings} language={props.language} /> : null}
+                <DialogPill tokens={tokens} language={props.language} copy={card.modelLabel ? { text: card.modelLabel, toast: "Copy model name" } : { text: card.providerLabel, toast: "Copy agent" }} tip={modelHint} testID="task-question-model" accessibilityLabel={[card.providerLabel, card.modelLabel, card.thinkingLabel].filter(Boolean).join(" ")} style={{ backgroundColor: agent.background }}><BrandMark hostId={card.host?.id} provider={card.provider} size={14} tokens={tokens} /><Text style={[meta, { color: agent.text }]}>{[card.providerLabel, card.modelLabel, card.thinkingLabel].filter(Boolean).join(" · ")}</Text></DialogPill>
+                {card.location.branch ? <DialogPill tokens={tokens} language={props.language} copy={{ text: card.location.branch, toast: "Copy branch name" }} tip={branchHint(card.location, strings)} testID="task-question-branch" accessibilityLabel={card.location.branch} style={{ backgroundColor: branch.background }}><Icon name="GitBranch" size={14} color={branch.icon} /><Text style={[meta, { color: branch.text }]}>{card.location.branch}</Text></DialogPill> : null}
               </View>
             </View> : null}
             {note ? <QuestionContextNote read={note} theme={props.theme} language={props.language} compact={props.compact} translationAgentId={translationAgentId} provider={card?.provider} foreign={hostKeyOf(state) !== null} agentId={state.agentId} cwd={state.cwd ?? card?.location.cwd} /> : null}
-            {multiple ? <ScrollView horizontal showsHorizontalScrollIndicator={false}><View accessibilityRole="tablist" style={{ flexDirection: "row", borderBottomWidth: 1, borderBottomColor: colors.border }}>
-              {questions!.map((q, i) => <HoverControl base={colors.surface0} foreground={colors.foreground} key={i} testID={`task-question-tab-${i}`} accessibilityRole="tab" accessibilityState={{ selected: i === index }} onPress={() => selectQuestion(i)} style={{ minHeight: 40, justifyContent: "center", paddingHorizontal: 12, borderBottomWidth: 2, borderBottomColor: i === index ? colors.accent : "transparent" }}><Text style={[meta, { color: i === index ? colors.foreground : colors.foregroundMuted, fontWeight: "600" }]}>{words.question(i + 1)}{answered[i] ? " ✓" : ""}</Text></HoverControl>)}
-            </View></ScrollView> : null}
+            {/* Tabs switch questions; on a phone the footer has no room for the count, so it ends the tab row instead. */}
+            {multiple ? <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}><ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexShrink: 1 }}>
+              {/* The details' segmented track (`detail-cards.tsx` `DetailTabBar`): an outlined pill, the picked tab filled. */}
+              <View accessibilityRole="tablist" testID="task-question-tabs" style={{ flexDirection: "row", padding: 2, gap: 2, borderRadius: 999, borderWidth: StyleSheet.hairlineWidth, borderColor: tokens.card.pillBorder }}>
+                {questions!.map((_, i) => <QuestionTab key={i} index={i} selected={i === index} answered={answered[i] === true} label={words.question(i + 1)} tokens={tokens} touch={Platform.OS !== "web"} onPress={() => selectQuestion(i)} />)}
+              </View>
+            </ScrollView>
+              {props.compact ? <Text testID="task-question-answer-count" numberOfLines={1} style={[meta, { marginLeft: "auto", flexShrink: 0 }]}>{words.answered(answered.filter(Boolean).length, answered.length)}</Text> : null}
+            </View> : null}
             {questions ? <TranslationGroup key={state.key} agentId={translationAgentId} fields={questionTranslationFields(questions)}>{(translations) => {
               const group = translationGroupState(translations);
               const translated = (id: string, text: string) => translatedField(translations, `${index}:${id}`, text);
@@ -272,7 +280,7 @@ function QuestionDialogBody(props: Parameters<typeof TaskQuestionDialog>[0] & { 
           </>;
   return <TasksTypography theme={props.theme}>
         <View {...pluginRoot} ref={tipRoot} testID="task-question-dialog" style={props.inline ? undefined : { flex: 1, minHeight: 0 }}>
-          {props.inline ? <View style={{ padding: 16, gap: 20 }}>{content}</View> : <ScrollView ref={scroll} onLayout={() => { if (inputFocused) revealInput(); }} style={{ flex: 1, minHeight: 0 }} contentContainerStyle={{ padding: 16, paddingHorizontal: SHEET_EDGE, gap: 20 }} keyboardShouldPersistTaps="handled">{content}</ScrollView>}
+          {props.inline ? <View style={{ padding: 16, gap: 20 }}>{content}</View> : <ScrollView ref={scroll} onLayout={() => { if (inputFocused) revealInput(); }} style={{ flex: 1, minHeight: 0 }} contentContainerStyle={{ padding: 16, paddingHorizontal: SHEET_EDGE, paddingTop: props.paged ? 8 : 16, gap: 20 }} keyboardShouldPersistTaps="handled">{content}</ScrollView>}
           <View testID="task-question-actions" style={sheet ? { ...sheetFooterStyle(colors.surface2), flexWrap: "wrap", paddingBottom: 16 } : { flexDirection: "row", flexWrap: "wrap", gap: 10, padding: 16, borderTopWidth: 1, borderTopColor: colors.border }}>
             {multiple && !props.compact ? <Text testID="task-question-answer-count" style={[meta, { alignSelf: "center", marginRight: "auto" }]}>{words.answered(answered.filter(Boolean).length, answered.length)}</Text> : null}
             <HoverControl base={colors.surface2} foreground={colors.foreground} rest={colors.surface2} {...tipProps(state.submitted ? words.close : cardStrings(props.language).cancelTitle)} testID="task-question-close" accessibilityRole="button" disabled={state.pending} onPress={props.inline ? props.store.reset : props.store.close}
@@ -280,7 +288,7 @@ function QuestionDialogBody(props: Parameters<typeof TaskQuestionDialog>[0] & { 
               <Text style={prose}>{state.submitted ? words.close : cardStrings(props.language).cancelTitle}</Text>
             </HoverControl>
             {!state.submitted ? <HoverControl base={colors.accent} foreground={colors.foreground} rest={colors.accent} {...tipProps(canAdvance ? words.next : words.submit)} testID="task-question-submit" accessibilityRole="button" accessibilityState={{ disabled: !(canSubmit || canAdvance), busy: state.pending }} disabled={!(canSubmit || canAdvance)}
-              onPress={() => { if (canAdvance) { const next = answered.findIndex((value, i) => i > index && !value); selectQuestion(next < 0 ? answered.findIndex((value) => !value) : next); return; } void props.store.submit(props.submit, props.cards); }}
+              onPress={() => { if (canAdvance) { const next = answered.findIndex((value, i) => i > index && !value); selectQuestion(next < 0 ? answered.findIndex((value) => !value) : next); return; } void props.store.submit(props.submit, props.latestCards ?? props.cards); }}
               style={{ ...(props.compact ? { flexGrow: 1, flexBasis: 0 } : {}), minWidth: 100, minHeight: taskControlHeight(44, scale), padding: 12, borderRadius: sheet ? 999 : 8, alignItems: "center", justifyContent: "center", backgroundColor: colors.accent, opacity: canSubmit || canAdvance ? 1 : 0.5 }}>
               {state.pending ? <ActivityIndicator color={colors.accentForeground} /> : <Text style={[prose, { color: colors.accentForeground }]}>{canAdvance ? words.next : words.submit}</Text>}
             </HoverControl> : null}
@@ -289,6 +297,29 @@ function QuestionDialogBody(props: Parameters<typeof TaskQuestionDialog>[0] & { 
           {props.inline ? null : <BoardTips root={tipRoot} theme={props.theme} color={colors.foreground} />}
         </View>
       </TasksTypography>;
+}
+
+/** One question's tab, drawn as the details' tabs (`detail-cards.tsx` `DetailTab`); an answered question carries a check. */
+function QuestionTab(props: { index: number; selected: boolean; answered: boolean; label: string; tokens: TaskTokens; touch: boolean; onPress(): void }) {
+  const scale = useTasksFontScale();
+  const { hovered, hoverProps } = useHover();
+  const color = props.selected ? props.tokens.foreground : props.tokens.foregroundMuted;
+  return (
+    <Pressable
+      {...hoverProps}
+      testID={`task-question-tab-${props.index}`}
+      accessibilityRole="tab"
+      accessibilityState={{ selected: props.selected }}
+      onPress={props.onPress}
+      style={({ pressed }) => {
+        const base = props.selected ? props.tokens.card.segmentOn : props.tokens.card.background;
+        return { height: taskControlHeight(props.touch ? 30 : 28, scale), minWidth: 64, paddingHorizontal: 12, borderRadius: 999, backgroundColor: hoverFill(base, props.tokens.foreground, hovered, pressed, props.selected ? base : "transparent"), flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 4 };
+      }}
+    >
+      <Text numberOfLines={1} style={{ fontSize: props.touch ? F.sm : F.base, fontWeight: props.selected ? "600" : "500", color }}>{props.label}</Text>
+      {props.answered ? <Icon name="Check" size={props.touch ? 12 : 14} color={color} /> : null}
+    </Pressable>
+  );
 }
 
 /** Every question's prose, one request each, so a translation stays tied to its field; answers keep the original labels. */

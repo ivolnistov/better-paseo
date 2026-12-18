@@ -19,7 +19,7 @@ import type { ExtendedThemeTokens } from "../../components/theme-tokens";
 import { space } from "../../components/theme-tokens";
 import { CopyOverflowContext, SpokenLabelsContext, ToolbarPagerContext, ToolbarButton, ToolbarGapContext, ToolbarItem, ToolbarMetricsContext, ToolbarNumber, TooltipAlignContext } from "../../ui/toolbar-button";
 import { useEnhancerPreferences } from "../../preferences";
-import { DETAILS_FONT_SIZE_MIN, DETAILS_FONT_SIZE_MAX } from "../../../shared/preferences-settings";
+import { DETAILS_ZOOM_MIN, DETAILS_ZOOM_MAX, DETAILS_ZOOM_STEP } from "../../../shared/preferences-settings";
 import type { DetailsShellValue } from "../contracts";
 import { DETAILS_BREAKPOINTS } from "../layout-model";
 import { HEADER_BUTTONS } from "./details-header";
@@ -29,6 +29,7 @@ import type { DetailsZoomControls, ZoomControls } from "../shell/zoom-controls";
 export const DETAILS_TOOLBAR = { touch: 44, pointer: 36 } as const;
 const PADDING = space.md;
 const GAP = space.xs;
+const PERCENT_WIDTH = 48;
 /** Between the left group and the copies. */
 const SPLIT = space.sm;
 const TEXT_SMALLER: PluginIcon = {
@@ -105,8 +106,10 @@ export interface DetailsWrap {
   toggle(): void;
 }
 
-export function DetailsToolbar({ shell, tokens, wrap, left, translate, children, horizontalInset, shadow = false }: {
+export function DetailsToolbar({ shell, tokens, wrap, left, translate, children, horizontalInset, shadow = false, textSize = true }: {
   shell: DetailsShellValue;
+  /** The text size controls; off for content they do not size (a rendered HTML page). */
+  textSize?: boolean;
   tokens: ExtendedThemeTokens;
   /** The line-wrap toggle; absent for content without lines (a picture). */
   wrap?: DetailsWrap;
@@ -125,7 +128,7 @@ export function DetailsToolbar({ shell, tokens, wrap, left, translate, children,
   const [width, setWidth] = useState<number | null>(null);
   // The left group's width with the number of render / raw toggles it drew then.
   const [leftLayout, setLeftLayout] = useState({ width: 0, views: 0 });
-  const [zoomWidth, setZoomWidth] = useState(0);
+  const [measuredZoomWidth, setZoomWidth] = useState(0);
   // Null until measured; 0 when translation is off and the button draws nothing.
   const [translateWidth, setTranslateWidth] = useState<number | null>(null);
   const [pagers, setPagers] = useState(0);
@@ -133,7 +136,7 @@ export function DetailsToolbar({ shell, tokens, wrap, left, translate, children,
     setPagers((value) => value + 1);
     return () => setPagers((value) => value - 1);
   }, []);
-  const { detailsFontSize } = useEnhancerPreferences();
+  const { detailsZoomPercent } = useEnhancerPreferences();
   const window = useWindowDimensions();
   const fullscreen = Math.min(window.width, window.height) < DETAILS_BREAKPOINTS.drawerEnter
     ? null : fullscreenButton(shell);
@@ -145,21 +148,24 @@ export function DetailsToolbar({ shell, tokens, wrap, left, translate, children,
   // In the drawer the first and last icons, not their buttons, sit on the sheet's content line.
   const inset = horizontalInset ?? (drawer ? sheetIconRowInset(metrics) : PADDING);
   const insets = 2 * inset;
-  // A phone body publishes its pinch's controls; the desktop commits sizes directly.
-  const native = useNativeZoomControls(Platform.OS === "web" ? undefined : shell.zoomControls);
+  // Pages publish their own percentage on every platform.
+  const page = !textSize;
+  const controls = useBodyZoomControls(page || Platform.OS !== "web" ? shell.zoomControls : undefined);
+  const zoomWidth = controls ? measuredZoomWidth : 0;
+  const extraWidth = controls ? PERCENT_WIDTH - metrics.button : 0;
   const registry = useCopyOverflow(tokens.success);
   const { counts } = registry;
   // A translate button that registers folds with the copies and is counted with them.
   const freeTranslate = translate && counts.translate === 0 && translateWidth ? translateWidth : 0;
   // The left group without its toggles and text size controls.
   const others = Math.max(0, leftLayout.width - leftLayout.views * unit - (zoomWidth ? zoomWidth + gap : 0));
-  const zoomFull = native ? 3 * metrics.button + 3 * gap : 0;
+  const zoomFull = controls ? 3 * metrics.button + 3 * gap + extraWidth : 0;
   const all = foldsAll({ width, left: others + zoomFull, counts, button: metrics.button, gap,
     translate: freeTranslate, fullscreen: fullscreenWidth, insets, pagedDrawer: drawer && pagers > 0 });
   const { overflow, folded } = registry.resolve(all);
   const views = all ? 0 : counts.views;
   // − / size / + fold into one button when even "⋯" (or the one copy) would find no room beside them.
-  const zoomMode = zoomGroupMode({ width, others: others + views * unit, button: metrics.button, gap,
+  const zoomMode = zoomGroupMode({ width, others: others + views * unit + extraWidth, button: metrics.button, gap,
     fullscreen: fullscreenWidth + (freeTranslate ? freeTranslate + gap : 0) + (!all && counts.translate ? unit : 0),
     insets, startGap: gap });
   return (
@@ -186,37 +192,37 @@ export function DetailsToolbar({ shell, tokens, wrap, left, translate, children,
                 tokens={tokens}
               />
             ) : null}
-            {Platform.OS === "web" && shell.pointer && shell.zoom ? <>
-              <ToolbarItem label="Decrease text size" disabled={detailsFontSize <= DETAILS_FONT_SIZE_MIN}
-                onPress={() => shell.zoom!.commit(detailsFontSize - 1)} tokens={tokens} iconSize={metrics.icon}>
+            {textSize && Platform.OS === "web" && shell.pointer && shell.zoom ? <>
+              <ToolbarItem label="Decrease text size" disabled={detailsZoomPercent <= DETAILS_ZOOM_MIN}
+                onPress={() => shell.zoom!.commit(detailsZoomPercent - DETAILS_ZOOM_STEP)} tokens={tokens} iconSize={metrics.icon}>
                 <Icon icon={TEXT_SMALLER} size={metrics.icon} color={tokens.foregroundMuted} />
               </ToolbarItem>
-              <ToolbarItem label="Reset zoom" onPress={() => shell.zoom!.commit(shell.zoom!.base)} tokens={tokens}>
-                <ToolbarNumber tokens={tokens}>{detailsFontSize}</ToolbarNumber>
+              <ToolbarItem label="Reset zoom" insetFillWidth={PERCENT_WIDTH} onPress={() => shell.zoom!.commit(shell.zoom!.base)} tokens={tokens}>
+                <ToolbarNumber tokens={tokens}>{`${detailsZoomPercent}%`}</ToolbarNumber>
               </ToolbarItem>
-              <ToolbarItem label="Increase text size" disabled={detailsFontSize >= DETAILS_FONT_SIZE_MAX}
-                onPress={() => shell.zoom!.commit(detailsFontSize + 1)} tokens={tokens} iconSize={metrics.icon}>
+              <ToolbarItem label="Increase text size" disabled={detailsZoomPercent >= DETAILS_ZOOM_MAX}
+                onPress={() => shell.zoom!.commit(detailsZoomPercent + DETAILS_ZOOM_STEP)} tokens={tokens} iconSize={metrics.icon}>
                 <Icon icon={TEXT_LARGER} size={metrics.icon} color={tokens.foregroundMuted} />
               </ToolbarItem>
             </> : null}
-            {native ? (
+            {controls ? (
               <View testID="details-toolbar-zoom" style={[styles.zoom, { gap }]}
                 onLayout={(event: LayoutChangeEvent) => setZoomWidth(event.nativeEvent.layout.width)}>
                 {zoomMode === "full" ? <>
-                  <ToolbarItem label="Decrease text size" disabled={!native.canDecrease}
-                    onPress={() => native.step(-1)} tokens={tokens} iconSize={metrics.icon}>
-                    <Icon icon={TEXT_SMALLER} size={metrics.icon} color={tokens.foregroundMuted} />
+                  <ToolbarItem label={page ? "Zoom out" : "Decrease text size"} disabled={!controls.canDecrease}
+                    onPress={() => controls.step(-1)} tokens={tokens} iconSize={metrics.icon}>
+                    <Icon {...(page ? { name: "ZoomOut" } : { icon: TEXT_SMALLER })} size={metrics.icon} color={tokens.foregroundMuted} />
                   </ToolbarItem>
-                  <ToolbarItem label="Reset zoom" onPress={() => native.reset()} tokens={tokens}>
-                    <ToolbarNumber tokens={tokens}>{native.size}</ToolbarNumber>
+                  <ToolbarItem label="Reset zoom" insetFillWidth={PERCENT_WIDTH} onPress={() => controls.reset()} tokens={tokens}>
+                    <ToolbarNumber tokens={tokens}>{`${controls.size}%`}</ToolbarNumber>
                   </ToolbarItem>
-                  <ToolbarItem label="Increase text size" disabled={!native.canIncrease}
-                    onPress={() => native.step(1)} tokens={tokens} iconSize={metrics.icon}>
-                    <Icon icon={TEXT_LARGER} size={metrics.icon} color={tokens.foregroundMuted} />
+                  <ToolbarItem label={page ? "Zoom in" : "Increase text size"} disabled={!controls.canIncrease}
+                    onPress={() => controls.step(1)} tokens={tokens} iconSize={metrics.icon}>
+                    <Icon {...(page ? { name: "ZoomIn" } : { icon: TEXT_LARGER })} size={metrics.icon} color={tokens.foregroundMuted} />
                   </ToolbarItem>
                 </> : (
-                  <ToolbarItem label="Text size" onPress={() => native.showBadge()} tokens={tokens} iconSize={metrics.icon}>
-                    <Icon icon={TEXT_SIZE} size={metrics.icon} color={tokens.foregroundMuted} />
+                  <ToolbarItem label={page ? "Zoom" : "Text size"} onPress={() => controls.showBadge()} tokens={tokens} iconSize={metrics.icon}>
+                    <Icon {...(page ? { name: "ZoomIn" } : { icon: TEXT_SIZE })} size={metrics.icon} color={tokens.foregroundMuted} />
                   </ToolbarItem>
                 )}
               </View>
@@ -250,8 +256,8 @@ export function DetailsToolbar({ shell, tokens, wrap, left, translate, children,
 const UNSUBSCRIBED = () => {};
 const NONE = () => null;
 
-/** The phone body's text size controls, while one publishes them. */
-function useNativeZoomControls(controls: DetailsZoomControls | undefined): ZoomControls | null {
+/** The body's zoom controls, while one publishes them. */
+function useBodyZoomControls(controls: DetailsZoomControls | undefined): ZoomControls | null {
   const subscribe = useCallback((listener: () => void) => (controls ? controls.subscribe(listener) : UNSUBSCRIBED), [controls]);
   return useSyncExternalStore(subscribe, controls?.read ?? NONE, controls?.read ?? NONE);
 }

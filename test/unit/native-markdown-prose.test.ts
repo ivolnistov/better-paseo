@@ -230,7 +230,7 @@ describe("iOS Markdown prose", () => {
     expect(renderer.root.findAll((node) => String(node.type) === "EnrichedMarkdownText")).toHaveLength(0);
     expect(native(renderer)[0]!.props).toMatchObject({ selectable: true, enableLinkPreview: false,
       enableBlockContextMenu: false, streamingAnimation: false, allowTrailingMargin: false,
-      markdownStyle: { paragraph: { color: tokens.foreground, marginBottom: variantMetrics("document", tokens.typography.content.size).blockGap },
+      markdownStyle: { paragraph: { color: "#d5d5d5", marginBottom: variantMetrics("document", tokens.typography.content.size).blockGap },
         strong: { fontWeight: "600" }, code: { fontFamily: tokens.fontMono } } });
     expect(renderer.root.findAll((node) => String(node.type) === "Text")).toHaveLength(0);
     await act(async () => renderer.unmount());
@@ -336,6 +336,7 @@ describe("iOS Markdown prose", () => {
     expect(props.markdown).toBe("\u2060![](https://loads.example.com/favicon.ico)\u00a0[**a**](bc-prose://0) and [**b**](bc-prose://1)");
     expect(props.markdownStyle.link).toMatchObject({ underline: false, color: tokens.link });
     expect(props.markdownStyle.inlineImage).toEqual({ size: 14 });
+    expect(props.markdownStyle.image).toMatchObject({ borderRadius: 7 });
     await act(async () => renderer.unmount());
   });
   it("copies the label of a local Markdown link with spaces in the destination", async () => {

@@ -381,6 +381,8 @@ describe("Tasks half of the settings page", () => {
     expect(frame.left + frame.width).toBe(width - 2);
     expect(left!.left - frame.left).toBe(bottomInset);
     expect(title.left).toBe(left!.left);
+    const toggleFill = frames.get(byTestID(r, "sidebar-overview-subtasks-fill")[0]!)!;
+    expect(toggleFill.left + toggleFill.width).toBeCloseTo(right!.left + right!.width, 0);
     expect(frames.get(byTestID(r, "sidebar-overview-subtasks")[0]!)!.height).toBeGreaterThanOrEqual(44);
     expect(byTestID(r, "sidebar-overview-open")).toHaveLength(0);
     act(() => r.unmount());
@@ -493,7 +495,7 @@ describe("Tasks half of the settings page", () => {
     expect(r.root.findAll((node) => node.props.testID === "hidden-tasks-clear-filters")).toHaveLength(0);
   });
 
-  it("sets the web hover hint on the rendered button", async () => {
+  it("shows only the hidden count in the web hover hint", async () => {
     makeSettings({ values: { ...DEFAULT_TASKS_SETTINGS, sidebar: { count: "all" } } });
     const setAttribute = vi.fn();
     (globalThis as { __rnMockOS?: string }).__rnMockOS = "web";
@@ -505,7 +507,7 @@ describe("Tasks half of the settings page", () => {
         });
       });
       await act(async () => radio(r, "Sidebar style", "Classic").props.onPress());
-      expect(setAttribute).toHaveBeenCalledWith("title", expect.stringContaining("Example task"));
+      expect(setAttribute).toHaveBeenCalledWith("title", "1 hidden task");
     } finally {
       act(() => r?.unmount());
       delete (globalThis as { __rnMockOS?: string }).__rnMockOS;
