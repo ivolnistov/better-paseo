@@ -10,7 +10,7 @@ import { nativeProseText } from "./helpers/native-prose-text";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import React from "react";
 import { PixelRatio, StyleSheet, View } from "react-native";
-import { hostChildren, measureHostTree } from "./helpers/yoga-host-layout";
+import { hostChildren, measureHostTree, wrapLines } from "./helpers/yoga-host-layout";
 import { TodoRow } from "../../client/tasks/cards/todo-row";
 import { startErrorDismissals } from "../../client/tasks/data/error-dismissals";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
@@ -1014,7 +1014,7 @@ describe("TaskCardView rows", () => {
     const rails = root.findAll((node) => typeof node.type === "string" && node.props.testID === "todo-rail");
     const marks = root.findAll((node) => typeof node.type === "string" && node.props.testID === "todo-mark-mask");
     const rows = root.findAll((node) => typeof node.type === "string" && node.props.testID === "todo-row-pending");
-    expect(frames.get(rows[0]!)!.height).toBeGreaterThan(compact ? 32 : 24);
+    expect(frames.get(rows[0]!)!.height).toBeGreaterThan(compact ? 28 : 22);
     for (let index = 0; index < rails.length; index++) {
       const rail = frames.get(rails[index]!)!;
       const nextMark = frames.get(marks[index + 1]!)!;
@@ -1028,7 +1028,7 @@ describe("TaskCardView rows", () => {
     const tree = await render(React.createElement(TasksTypographyScale, {
       factor: 1.5,
       children: React.createElement(View, { testID: "todo-layout-scaled" }, items.map((text, index) =>
-        React.createElement(TodoRow, { key: text, item: { text, completed: false }, last: index === 1, compact, minHeight: compact ? 72 : 60, theme: LIGHT, tokens, background: tokens.card.background, animated: false }))),
+        React.createElement(TodoRow, { key: text, item: { text, completed: false }, last: index === 1, compact, theme: LIGHT, tokens, background: tokens.card.background, animated: false }))),
     }));
     const root = hostByTestId(tree.root, "todo-layout-scaled");
     const frames = measureHostTree(root, { width: 150, wrapText: true });
@@ -1083,7 +1083,7 @@ describe("TaskCardView rows", () => {
     const scrolls = () => hostByTestId(tree.root, "task-card-todo").findAll((node) => String(node.type) === "ScrollView");
     expect(scrolls()).toHaveLength(0);
     expect(flat(hostByTestId(tree.root, "task-card-todo-panel").props.style).marginRight).toBe(-6);
-    const heights = compact ? [[1, 52], [1.5, 72]] as const : [[1, 42], [1.5, 60]] as const;
+    const heights = compact ? [[1, 48], [1.5, 68]] as const : [[1, 40], [1.5, 58]] as const;
     for (const [factor, height] of heights) {
       await act(async () => tree.update(element(13, factor)));
       expect(scrolls()).toHaveLength(1);
@@ -1095,13 +1095,46 @@ describe("TaskCardView rows", () => {
       expect(flat(scroll.props.contentContainerStyle)).toMatchObject({ paddingLeft: 6, paddingRight: rightBleed });
       const rows = scroll.findAllByType(TodoRow);
       expect(rows.map((row) => row.props.item.id)).toEqual(items.map((item) => item.id));
-      for (const row of rows) expect(flat(row.find((node) => typeof node.type === "string" && String(node.props.testID).startsWith("todo-row-")).props.style).minHeight).toBe(height);
+      for (const row of rows) expect(flat(row.find((node) => typeof node.type === "string" && String(node.props.testID).startsWith("todo-row-")).props.style).minHeight).toBe(Math.round((compact ? 28 : 22) * Math.max(1, factor)));
     }
     await act(async () => tree.update(element(8)));
     expect(scrolls()).toHaveLength(0);
     expect(flat(hostByTestId(tree.root, "task-card-todo-panel").props.style).marginRight).toBe(-6);
     expect(tree.root.findAllByType(TodoRow)).toHaveLength(8);
     expect(tree.root.findAll((node) => typeof node.type === "string" && (node.props.testID === "task-card-todo-fade-top" || node.props.testID === "task-card-todo-fade-bottom"))).toHaveLength(0);
+  });
+
+  it.each([false, true])("keeps uniform vertical rhythm after single-line rows in scrolling checklists beyond eight items (compact=%s)", async (compact) => {
+    const card = sample("sample-running");
+    const twoLine = "统一首屏加载骨架屏并重写 ProjectsPageSkeleton 对齐 2x2 总览页面布局";
+    const oneLine = "精简正文长句口径";
+    const items = Array.from({ length: 10 }, (_, i) => ({
+      id: `todo-${i}`,
+      text: i === 5 ? oneLine : twoLine,
+      completed: false,
+      status: "pending" as const,
+    }));
+    const tree = await render(cardElement(card, {
+      todo: { completed: 0, total: items.length, items },
+      compact,
+      todoExpanded: true,
+      animated: false,
+    }));
+    const scroll = hostByTestId(tree.root, "task-card-todo-scroll");
+    const frames = measureHostTree(scroll, { width: 340, wrapText: true, wordWrap: true });
+    const rows = scroll.findAll((node) => typeof node.type === "string" && node.props.testID === "todo-row-pending");
+    const rowTexts = rows.map((row) => row.find((node) => String(node.type) === "Text"));
+    const fontSize = compact ? 13 : 12;
+    const lineHeight = compact ? 20 : 18;
+    const glyphBottom = (index: number) => {
+      const tf = frames.get(rowTexts[index]!)!;
+      const lines = Math.min(2, wrapLines(items[index]!.text, fontSize, tf.width).length);
+      return tf.top + lines * lineHeight;
+    };
+    const twoLineGap = frames.get(rowTexts[4]!)!.top - glyphBottom(3);
+    const oneLineGap = frames.get(rowTexts[6]!)!.top - glyphBottom(5);
+    expect(oneLineGap).toBeCloseTo(twoLineGap, 5);
+    expect(frames.get(rows[5]!)!.height).toBeLessThan(frames.get(rows[4]!)!.height);
   });
 
   it.each([false, true])("shows top and bottom edge fades only on obscured edges for checklists beyond eight items without arrows or hover tips (compact=%s)", async (compact) => {
@@ -1112,7 +1145,7 @@ describe("TaskCardView rows", () => {
       completed: i === 0,
       status: i === 0 ? "completed" as const : "pending" as const,
     }));
-    const rowH = compact ? 52 : 42;
+    const rowH = compact ? 48 : 40;
     const viewportH = 8 * rowH;
     const contentH = 13 * rowH;
     const tree = await render(cardElement(card, {
@@ -2737,8 +2770,30 @@ describe("TaskCardView actions", () => {
     expect(tree.root.findAll((node) => node.props.testID === "task-card-unread")).toHaveLength(0);
     await act(async () => tree.update(cardElement({ ...done, lane: "archived", status: "archived", archived: "agent" }, { onUnread })));
     expect(tree.root.findAll((node) => node.props.testID === "task-card-unread")).toHaveLength(0);
-    await act(async () => tree.update(cardElement({ ...done, subagent: { subtitle: "Explore" } }, { onUnread })));
-    expect(tree.root.findAll((node) => node.props.testID === "task-card-unread")).toHaveLength(0);
+    // A local provider subagent in done also offers Keep unread, Archive, and Open parent.
+    const doneSub: TaskCard = { ...done, subagent: { subtitle: "Explore" }, parent: { id: "parent", title: "Parent", missing: false, archived: false } };
+    const onSubagentArchive = vi.fn();
+    const onOpenParent = vi.fn();
+    await act(async () => tree.update(cardElement(doneSub, { onUnread, onSubagentArchive, onOpen: onOpenParent })));
+    expect(texts(hostByTestId(tree.root, "task-card-control-row"))).toEqual(["保持未读", "归档", "打开父任务"]);
+    hostByTestId(tree.root, "task-card-unread").props.onPress();
+    expect(onUnread).toHaveBeenLastCalledWith(doneSub);
+    hostByTestId(tree.root, "task-card-archive").props.onPress();
+    expect(onSubagentArchive).toHaveBeenCalledWith(doneSub);
+    // Phone action bar on a done provider subagent.
+    await act(async () => tree.update(cardElement(doneSub, { compact: true, onUnread, onSubagentArchive, onOpen: onOpenParent })));
+    expect(texts(hostByTestId(tree.root, "task-card-actions"))).toEqual(["保持未读", "归档", "打开父任务"]);
+    // An archived provider subagent offers Unarchive and Open parent.
+    const archivedSub: TaskCard = { ...doneSub, lane: "archived", status: "archived", archived: "agent" };
+    const onSubagentUnarchive = vi.fn();
+    await act(async () => tree.update(cardElement(archivedSub, { onUnread, onSubagentArchive, onSubagentUnarchive, onOpen: onOpenParent })));
+    expect(texts(hostByTestId(tree.root, "task-card-control-row"))).toEqual(["取消归档", "打开父任务"]);
+    hostByTestId(tree.root, "task-card-unarchive").props.onPress();
+    expect(onSubagentUnarchive).toHaveBeenCalledWith(archivedSub);
+    // A remote provider subagent offers neither Keep unread nor Archive/Unarchive.
+    const remoteHost = { id: "studio", label: "Studio", local: false, online: true };
+    await act(async () => tree.update(cardElement({ ...doneSub, host: remoteHost }, { onUnread, onSubagentArchive, onOpen: onOpenParent })));
+    expect(texts(hostByTestId(tree.root, "task-card-control-row"))).toEqual(["打开父任务"]);
   });
 
   it("puts Unarchive where Open was on an archived task, spinning while it runs", async () => {
@@ -3056,7 +3111,7 @@ describe("TaskCardView actions", () => {
       expect(flat(hostByTestId(row, `subtask-status-${child.id}`).props.style).flexShrink).toBe(0);
       const open = byLabel(row, cardStrings("zh").openInWorkspace);
       const openStyle = flat(open.props.style);
-      // The jump button occupies only the title line; metadata reaches the right edge.
+      // On mobile/native the jump button is persistent and reserves space on the title line; metadata reaches the right edge.
       expect(openStyle).toMatchObject({ position: "absolute", top: 0, right: 0, flexShrink: 0 });
       expect(openStyle.height).toBe(flat(title.props.style).lineHeight);
       expect(flat(hostByTestId(row, `subtask-title-row-${child.id}`).props.style).marginRight).toBe(Number(openStyle.width) + 8);
@@ -4233,8 +4288,13 @@ describe("TaskDetailCards", () => {
 
     await act(async () => tree.update(details(sample("sample-running"), { onOpen: vi.fn(), markUnread })));
     expect(tree.root.findAll((node) => node.props.testID === "detail-unread")).toHaveLength(0);
-    await act(async () => tree.update(details({ ...done, subagent: { subtitle: "Explore" } }, { markUnread })));
-    expect(tree.root.findAll((node) => node.props.testID === "detail-unread")).toHaveLength(0);
+    // A local provider subagent in done also offers Keep unread in details.
+    const doneSub: TaskCard = { ...done, subagent: { subtitle: "Explore" }, parent: { id: "parent", title: "Parent", missing: false, archived: false } };
+    await act(async () => tree.update(details(doneSub, { onOpen: vi.fn(), archive, markUnread })));
+    expect(texts(hostByTestId(tree.root, "detail-unread"))).toEqual(["保持未读"]);
+    expect(texts(hostByTestId(tree.root, "detail-archive"))).toEqual(["归档"]);
+    await act(async () => hostByTestId(tree.root, "detail-unread").props.onPress());
+    expect(markUnread.press).toHaveBeenLastCalledWith(doneSub);
   });
 
   it("offers Unarchive in the header of an archived task, not of an archived workspace's", async () => {
@@ -4759,7 +4819,7 @@ describe("TaskDetailCards", () => {
     expect(body.props.style).toMatchObject({ maxHeight: 10 * variantMetrics("document", size).bodyLineHeight, overflow: "scroll" });
     const limit = hostByTestId(tree.root, "detail-prompt-text").props.style.maxHeight;
     await act(async () => hostByTestId(tree.root, "detail-prompt-measure").props.onLayout({ nativeEvent: { layout: { height: limit * 1.1 } } }));
-    expect(texts(hostByTestId(tree.root, "detail-prompt"))).toEqual(["First prompt", "Check whether this issue is handled:", "The board\nThe sidebar\nThe sheet\nThe phone\nOne\nTwo\nThree\nFour\nFive", "Show all · 11 lines"]);
+    expect(texts(hostByTestId(tree.root, "detail-prompt"))).toEqual(["First prompt", "Check whether this issue is handled:", "The board\nThe sidebar\nThe sheet\nThe phone\nOne\nTwo\nThree\nFour\nFive", "Show all"]);
     await act(async () => hostByTestId(tree.root, "detail-prompt-more").props.onPress());
     expect(hostByTestId(tree.root, "detail-prompt-more").props.accessibilityState.expanded).toBe(true);
     await act(async () => byLabel(tree.root, "Copy prompt").props.onPress({ stopPropagation: vi.fn() }));
@@ -4786,13 +4846,13 @@ describe("TaskDetailCards", () => {
     await act(async () => hostByTestId(tree.root, "detail-title-measure").props.onLayout({ nativeEvent: { layout: { height: 8 * 20 } } }));
     expect(hostByTestId(tree.root, "detail-title-fade")).toBeDefined();
     expect(texts(hostByTestId(tree.root, "detail-title"))).toEqual([card.title]);
-    expect(texts(hostByTestId(tree.root, "detail-title-more"))).toEqual(["Show all · 8 lines"]);
+    expect(texts(hostByTestId(tree.root, "detail-title-more"))).toEqual(["Show all"]);
     await act(async () => hostByTestId(tree.root, "detail-title-more").props.onPress());
     expect(hostByTestId(tree.root, "detail-title-more").props.accessibilityState).toMatchObject({ expanded: true });
     expect(texts(hostByTestId(tree.root, "detail-title-more"))).toEqual(["Show less"]);
     expect(tree.root.findAll((node) => node.props.testID === "detail-title-fade")).toHaveLength(0);
     await act(async () => hostByTestId(tree.root, "detail-title-more").props.onPress());
-    expect(texts(hostByTestId(tree.root, "detail-title-more"))).toEqual(["Show all · 8 lines"]);
+    expect(texts(hostByTestId(tree.root, "detail-title-more"))).toEqual(["Show all"]);
     expect(hostByTestId(tree.root, "detail-title-fade")).toBeDefined();
 
     // A title whose lines fit stays whole: no clamp, no row.
@@ -4913,6 +4973,44 @@ describe("TaskDetailCards", () => {
     }
     expect(tree.root.findAllByType(MarkdownView).map(node => node.props.text)).toEqual(["Again", text]);
   });
+
+  it("renders structured prompt images above text in detail sections and deduplicates inline uploads", async () => {
+    const img1 = { name: "image.png", path: "/home/alice/.paseo/uploads/upload_01234567-0123-4123-8123-0123456789ab/image.png", mime: "image/png", size: 42 };
+    const img2 = { name: "two.png", path: "/home/alice/.paseo/uploads/upload_11234567-0123-4123-8123-0123456789ab/two.png", mime: "image/png", size: 64 };
+    const img3 = { name: "three.png", path: "/home/alice/.paseo/uploads/upload_21234567-0123-4123-8123-0123456789ab/three.png", mime: "image/png", size: 80 };
+    const inlineDup = `Uploaded file: image.png\nPath: ${img1.path}\nMIME: image/png\nSize: 42 bytes`;
+    const firstRead = { prompt: { state: "ready", text: "", images: [img1], timestamp: "2026-12-18T15:50:00Z" } as const, load: vi.fn() };
+    const humanRead = { prompt: { state: "ready", text: "报错了", images: [img2, img3], timestamp: "2026-12-18T15:58:00Z" } as const, load: vi.fn() };
+    const replyRead = { prompt: { state: "ready", text: "已定位" } as const, load: vi.fn() };
+    const tree = await render(details(sample("sample-failed"), { firstPrompt: firstRead, humanMessage: humanRead, lastMessage: replyRead }, "zh"));
+    const wrappers = (section: typeof tree.root) => section.findAll(node => typeof node.type === "string" && node.props.testID === "timeline-image-wrapper");
+    const promptSection = hostByTestId(tree.root, "detail-prompt");
+    expect(wrappers(promptSection)).toHaveLength(1);
+    expect(promptSection.findAll(node => node.props.testID === "detail-prompt-copy")).toHaveLength(0);
+    const humanSection = hostByTestId(tree.root, "detail-human");
+    expect(wrappers(humanSection)).toHaveLength(2);
+    const humanTexts = texts(humanSection).join("|");
+    expect(humanTexts.indexOf("two.png")).toBeGreaterThan(-1);
+    expect(humanTexts.indexOf("two.png")).toBeLessThan(humanTexts.indexOf("报错了"));
+    // Deduplicate when the same image appears both in structured images and inline text.
+    await act(async () => tree.update(details(sample("sample-failed"), {
+      firstPrompt: { prompt: { state: "ready", text: `${inlineDup}\n看看`, images: [img1, img2] }, load: vi.fn() },
+      lastMessage: replyRead,
+    }, "zh")));
+    expect(wrappers(hostByTestId(tree.root, "detail-prompt"))).toHaveLength(2);
+  });
+
+  it("renders sidebar markdown images with TimelineImage (no ImagePreview path header)", async () => {
+    const promptRead = { prompt: { state: "ready", text: "![Image](file:///tmp/sidebar-prompt.webp)" } as const, load: vi.fn() };
+    const replyRead = { prompt: { state: "ready", text: "![Image](file:///tmp/sidebar-reply.webp)" } as const, load: vi.fn() };
+    const tree = await render(details(sample("sample-failed"), { firstPrompt: promptRead, lastMessage: replyRead }, "zh"));
+    for (const id of ["detail-prompt", "detail-message"]) {
+      const section = hostByTestId(tree.root, id);
+      expect(section.findAll(node => node.props.testID === "timeline-image-wrapper").length).toBeGreaterThan(0);
+      expect(section.findAll(node => typeof node.props.accessibilityLabel === "string" && node.props.accessibilityLabel.includes("Hide the image"))).toHaveLength(0);
+    }
+  });
+
 
   it("shows a bridge message's own words in the prompt and sent message, the bridge's text folded", async () => {
     const load = vi.fn();
@@ -5438,16 +5536,24 @@ describe("TaskDetailCards", () => {
     expect(onOpen).toHaveBeenLastCalledWith(parentId);
   });
 
-  it("hides Archive from a failed provider subagent's details", async () => {
+  it("offers Archive on a local failed provider subagent's details and hides it on a remote one", async () => {
     const card: TaskCard = { ...sample("sample-child-1"), lane: "review", status: "failed", subagent: { subtitle: "Explore" } };
     const archive = { pending: () => false, press: vi.fn() };
     const onOpen = vi.fn();
     const tree = await render(React.createElement(React.Fragment, null,
       details(card, { archive, onOpen }),
       React.createElement(DetailActionBar, { card, archive, onOpen, theme: LIGHT, language: "zh", strings: BOARD_STRINGS.zh.sidebar })));
+    expect(tree.root.findAll((node) => typeof node.type === "string" && ["detail-archive", "detail-bar-archive"].includes(node.props.testID))).toHaveLength(2);
+    await act(async () => hostByTestId(tree.root, "detail-archive").props.onPress());
+    expect(archive.press).toHaveBeenCalledWith(card.id);
+    // Remote provider subagent hides Archive (plugin marks live on this host only).
+    const remoteCard: TaskCard = { ...card, host: { id: "studio", label: "Studio", local: false, online: true } };
+    await act(async () => tree.update(React.createElement(React.Fragment, null,
+      details(remoteCard, { archive, onOpen }),
+      React.createElement(DetailActionBar, { card: remoteCard, archive, onOpen, theme: LIGHT, language: "zh", strings: BOARD_STRINGS.zh.sidebar }))));
     expect(tree.root.findAll((node) => typeof node.type === "string" && ["detail-archive", "detail-bar-archive"].includes(node.props.testID))).toHaveLength(0);
-    expect(archive.press).not.toHaveBeenCalled();
   });
+
 
   it.each([["light", LIGHT], ["dark", DARK]] as const)("uses the %s theme accent for detail open actions", async (_name, theme) => {
     const child = { ...sample("sample-child-1"), openTab: false };

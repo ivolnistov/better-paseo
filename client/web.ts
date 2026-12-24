@@ -273,7 +273,11 @@ export function pinTooltipLayer(node: unknown, anchor: unknown): () => void {
 }
 
 /** Keep interactive toolbar details above timeline stacking contexts without moving their React tree. */
-export function openToolbarDetailsLayer(node: unknown, anchor: unknown, side: "above" | "below", matchBounds?: unknown, onPlacement?: (placement: "above" | "below") => void): () => void {
+export function openToolbarDetailsLayer(
+  node: unknown, anchor: unknown, side: "above" | "below", matchBounds?: unknown,
+  onPlacement?: (placement: "above" | "below") => void,
+  pointer?: { x: number; y: number; offsetX: number; gap: number },
+): () => void {
   if (Platform.OS !== "web") return () => {};
   const panel = node as HTMLElement | null;
   const trigger = anchor as HTMLElement | null;
@@ -287,23 +291,26 @@ export function openToolbarDetailsLayer(node: unknown, anchor: unknown, side: "a
   panel.setAttribute("popover", "manual");
   Object.assign(panel.style, {
     position: "fixed", inset: "auto", margin: "0", border: "0", background: "transparent",
-    overflow: "visible", width: `${initial.width}px`, maxWidth: "calc(100vw - 16px)",
+    overflow: "visible", width: pointer ? "max-content" : `${initial.width}px`, maxWidth: "calc(100vw - 16px)",
+    maxHeight: `${Math.max(0, view.innerHeight - 16)}px`,
   });
   panel.showPopover();
   const position = () => {
+    panel.style.maxHeight = `${Math.max(0, view.innerHeight - 16)}px`;
     const rect = trigger.getBoundingClientRect();
     const matched = bounds?.getBoundingClientRect();
     if (matched) panel.style.width = `${matched.width}px`;
     const { width, height } = panel.getBoundingClientRect();
-    const above = rect.top - height;
-    const below = rect.bottom;
+    const above = (pointer ? pointer.y - pointer.gap : rect.top) - height;
+    const below = pointer ? pointer.y + pointer.gap : rect.bottom;
     const fitsAbove = above >= 8;
     const fitsBelow = below + height <= view.innerHeight - 8;
     const placement = side === "above"
       ? (fitsAbove || !fitsBelow ? "above" : "below")
       : (fitsBelow || !fitsAbove ? "below" : "above");
     const top = placement === "above" ? above : below;
-    panel.style.left = `${Math.max(8, Math.min(matched ? matched.left : rect.left + offset, view.innerWidth - width - 8))}px`;
+    const left = pointer ? pointer.x - pointer.offsetX : matched?.left ?? rect.left + offset;
+    panel.style.left = `${Math.max(8, Math.min(left, view.innerWidth - width - 8))}px`;
     panel.style.top = `${Math.max(8, Math.min(top, view.innerHeight - height - 8))}px`;
     onPlacement?.(placement);
   };
@@ -608,7 +615,8 @@ export function openPreviewLayer(node: unknown, anchor: unknown, close: () => vo
   const panel = node as HTMLElement;
   const row = anchor as HTMLElement;
   const content = row.closest<HTMLElement>(`[${PLUGIN_ROOT_ATTRIBUTE}]`);
-  const viewport = options.maximized ? row.closest<HTMLElement>("[data-window-content]") : null;
+  const viewport = row.closest<HTMLElement>('[data-testid="detail-chat"], [data-window-content]');
+  const embedded = Boolean(viewport?.matches?.('[data-testid="detail-chat"]'));
   const view = panel.ownerDocument.defaultView!;
   panel.setAttribute("popover", "manual");
   panel.style.position = "fixed";
@@ -678,8 +686,11 @@ export function openPreviewLayer(node: unknown, anchor: unknown, close: () => vo
       return;
     }
     panel.style.height = "";
+    const boundsRect = embedded ? viewport?.getBoundingClientRect() : null;
+    const topEdge = Math.max(PREVIEW_LIMIT.margin, boundsRect?.top ?? 0);
+    const bottomEdge = Math.min(view.innerHeight - PREVIEW_LIMIT.margin, boundsRect?.bottom ?? view.innerHeight);
     if (settled !== null) {
-      panel.style.maxHeight = `${Math.max(0, Math.min(PREVIEW_LIMIT.maxHeight, view.innerHeight - settled - PREVIEW_LIMIT.margin))}px`;
+      panel.style.maxHeight = `${Math.max(0, Math.min(PREVIEW_LIMIT.maxHeight, bottomEdge - settled))}px`;
       panel.style.top = `${settled}px`;
       return;
     }
@@ -693,11 +704,11 @@ export function openPreviewLayer(node: unknown, anchor: unknown, close: () => vo
       panel.style.top = `${heldTop}px`;
       return;
     }
-    const room = view.innerHeight - rect.bottom - 14;
-    const above = rect.top - 14;
+    const room = bottomEdge - rect.bottom - 6;
+    const above = rect.top - topEdge - 6;
     below = room >= Math.min(PREVIEW_LIMIT.maxHeight, panel.scrollHeight) || room >= above;
     panel.style.maxHeight = `${Math.max(0, Math.min(PREVIEW_LIMIT.maxHeight, below ? room : above))}px`;
-    const top = below ? rect.bottom + 6 : Math.max(8, rect.top - panel.getBoundingClientRect().height - 6);
+    const top = below ? rect.bottom + 6 : Math.max(topEdge, rect.top - panel.getBoundingClientRect().height - 6);
     heldTop = below ? null : top;
     panel.style.top = `${top}px`;
   };

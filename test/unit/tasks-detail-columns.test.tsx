@@ -21,16 +21,19 @@ vi.mock("react-native", async () => {
     </rn.ScrollView>,
   };
 });
+const family = vi.hoisted(() => vi.fn(async () => ({ codex: false })));
 vi.mock("@getpaseo/plugin/client", () => {
   const paseo = {};
-  return { useRpc: () => vi.fn(), usePaseo: () => paseo };
+  return { useRpc: (rpc?: { name?: string }) => rpc?.name === "provider.family" ? family : vi.fn(), usePaseo: () => paseo };
 });
 vi.mock("@getpaseo/plugin/client/ui", async () => {
   const rn = await import("react-native");
   return { Icon: () => null, ScrollView: (props: React.ComponentProps<typeof rn.ScrollView>) => <rn.ScrollView {...props} />, copyText: vi.fn(), useToast: () => ({ show() {}, error() {} }) };
 });
 vi.mock("../../client/components/markdown/markdown-view", () => ({
-  MarkdownView: () => <PathContext.Consumer>{(paths) => <span data-cwd={paths.cwd} data-paths={paths} />}</PathContext.Consumer>,
+  MarkdownView: (props: { imagePaths?: readonly string[] }) => (
+    <PathContext.Consumer>{(paths) => <span data-cwd={paths.cwd} data-paths={paths} data-image-paths={props.imagePaths} />}</PathContext.Consumer>
+  ),
 }));
 import { PathContext } from "../../client/ui/path-text";
 
@@ -48,6 +51,7 @@ import { asExitPlan } from "./helpers/plan-request";
 import { MarkdownView } from "../../client/components/markdown/markdown-view";
 import { SelectionTranslationScope } from "../../client/translation/ui";
 import { InlineTranslation } from "../../client/translation/inline";
+import { publishTranslationSettings, resetTranslationSettingsStoreForTests } from "../../client/translation/settings-store";
 import { TasksTypography, TasksTypographyScale, HOST_FONT } from "../../client/tasks/typography";
 import { variantMetrics } from "../../client/components/markdown/render/styles";
 import { measureHostTree } from "./helpers/yoga-host-layout";
@@ -69,6 +73,7 @@ afterEach(async () => {
   await act(async () => renderer?.unmount());
   renderer = undefined;
   motion.reduced = false;
+  resetTranslationSettingsStoreForTests();
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -107,6 +112,22 @@ describe("details columns", () => {
     }
   });
 
+  it("keeps the selected host on mentions in the latest human message and assistant reply", async () => {
+    const base = props(false);
+    const message = (text: string) => ({ prompt: { state: "ready" as const, text }, load() {} });
+    const mention = '<at id="ou_test">Alice</at>';
+    await act(async () => {
+      renderer = TestRenderer.create(<TaskDetailCards {...base} tabs
+        card={{ ...base.card, host: { id: "host-a", label: "A", online: true, local: false } }}
+        firstPrompt={message("First")} humanMessage={message(mention + " request")} lastMessage={message(mention + " reply")} />);
+    });
+    for (const id of ["detail-human", "detail-message"]) {
+      const section = host(renderer!.root, id);
+      expect(section.findByType(MarkdownView).props.text).toContain(mention);
+      expect(section.findByType("span").props["data-paths"]).toMatchObject({ foreign: true, remoteHostId: "host-a" });
+    }
+  });
+
   it.each([false, true])("uses the selected local session and ordered image batch only for replies (touch: %s)", async (touch) => {
     const base = props(false);
     const message = (text: string) => ({ prompt: { state: "ready" as const, text }, load() {} });
@@ -115,16 +136,22 @@ describe("details columns", () => {
     const view = (id: string, text: string, remote = false) => <TaskDetailCards {...base} tabs touch={touch}
       card={{ ...base.card, id, provider: "codex", host: { id: "test", label: "test", online: true, local: !remote } }}
       firstPrompt={message(first)} humanMessage={message("Follow-up")} lastMessage={message(text)} />;
-    const paths = (section = "detail-message") => host(renderer!.root, section).findByType("span").props["data-paths"];
+    const span = (section = "detail-message") => host(renderer!.root, section).findByType("span");
+    const paths = (section = "detail-message") => span(section).props["data-paths"];
+    const imagePaths = (section = "detail-message") => span(section).props["data-image-paths"];
     await act(async () => { renderer = TestRenderer.create(view("one", first + "\n\n" + second)); });
     expect(paths()).toMatchObject({ agentId: "one", imageBatch: ["/tmp/first shot.png", "/tmp/second.png"] });
+    expect(imagePaths()).toEqual(["/tmp/first shot.png", "/tmp/second.png"]);
+    expect(imagePaths("detail-prompt")).toEqual(["/tmp/first shot.png"]);
     expect(paths("detail-prompt").agentId).toBeUndefined();
     await act(async () => renderer!.update(view("two", second + "\n\n" + first)));
     expect(paths()).toMatchObject({ agentId: "two", imageBatch: ["/tmp/second.png", "/tmp/first shot.png"] });
+    expect(imagePaths()).toEqual(["/tmp/second.png", "/tmp/first shot.png"]);
     await act(async () => renderer!.update(view("two", first, true)));
-    expect(paths().foreign).toBe(true);
-    expect(paths().agentId).toBeUndefined();
+    expect(paths()).toMatchObject({ foreign: true, remoteHostId: "test", agentId: "two", imageBatch: ["/tmp/first shot.png"] });
+    expect(imagePaths()).toEqual(["/tmp/first shot.png"]);
   });
+
 
   it.each([{ tabs: true, columns: false }, { tabs: false, columns: true }, { tabs: false, columns: false }])("shows and updates the plan in details ($tabs, $columns)", async (layout) => {
     const todo = { completed: 1, total: 2, items: [{ text: "First step", completed: true }, { text: "A long second step", status: "in_progress" }] };
@@ -864,7 +891,7 @@ describe("detail message typography", () => {
           expect(root.findAllByProps({ testID: `${id}-fade` })).toHaveLength(0);
           continue;
         }
-        expect(texts(host(root, `${id}-more`))).toEqual(["Show all · 14 lines"]);
+        expect(texts(host(root, `${id}-more`))).toEqual(["Show all"]);
         expect(body.props.style.maxHeight).toBe(10 * line);
         await toggle();
         expect(body.props.style).toBeNull();
@@ -911,6 +938,23 @@ describe("detail message typography", () => {
     }
   });
 
+  it.each([[390, 844, 16], [844, 390, 20]])("uses the conversation size in the Android phone sheet at %ix%i with content %i", async (width, height, content) => {
+    vi.stubGlobal("__rnMockOS", "android");
+    vi.spyOn(Dimensions, "get").mockReturnValue({ width, height, scale: 2, fontScale: 1 });
+    const theme = { ...THEME, typography: { fontSize: { ui: 14, content } } };
+    const message = (text: string) => ({ prompt: { state: "ready" as const, text }, load() {} });
+    await act(async () => {
+      renderer = TestRenderer.create(<TaskDetailCards {...props(false)} theme={theme} columns={false} touch compact tabs scrollHeader sheetEdge
+        firstPrompt={message("# Title\n\nFirst paragraph")} humanMessage={message("Follow-up")} lastMessage={message("Reply")} />);
+    });
+    for (const id of ["detail-prompt", "detail-human", "detail-message"]) {
+      expect(host(renderer!.root, id).findByType(MarkdownView).props.size).toBe(content);
+    }
+    expect(host(renderer!.root, "detail-prompt-text").props.style).toMatchObject({
+      maxHeight: 10 * variantMetrics("document", content, true).bodyLineHeight,
+    });
+  });
+
   it.each([
     ["android", 1200, 800, true, true, 1],
     ["ios", 800, 1200, true, true, 1],
@@ -929,15 +973,15 @@ describe("detail message typography", () => {
     }
   });
 
-  it.each(["codex", "claude"])("enables directives for %s latest replies only", async (provider) => {
+  it.each(["codex", "claude", "antigravity"])("enables directives for %s latest replies only", async (provider) => {
     const detailProps = props(false);
     const message = { prompt: { state: "ready" as const, text: '::browser-complete{title="Done"}' }, load() {} };
     const human = { prompt: { state: "ready" as const, text: "Follow-up" }, load() {} };
     await act(async () => { renderer = TestRenderer.create(<TaskDetailCards {...detailProps} card={{ ...detailProps.card, provider }} columns={false}
       firstPrompt={message} humanMessage={human} lastMessage={message} />); });
-    expect(host(renderer!.root, "detail-message").findByType(MarkdownView).props.codexDirectives).toBe(provider === "codex");
-    expect(host(renderer!.root, "detail-prompt").findByType(MarkdownView).props.codexDirectives).toBe(false);
-    expect(host(renderer!.root, "detail-human").findByType(MarkdownView).props.codexDirectives).toBe(false);
+    expect(host(renderer!.root, "detail-message").findByType(MarkdownView).props).toMatchObject({ codexDirectives: provider === "codex", assistantReply: true });
+    expect(host(renderer!.root, "detail-prompt").findByType(MarkdownView).props).toMatchObject({ codexDirectives: false, assistantReply: false });
+    expect(host(renderer!.root, "detail-human").findByType(MarkdownView).props).toMatchObject({ codexDirectives: false, assistantReply: false });
   });
 });
 
@@ -1015,5 +1059,29 @@ describe("detail message times", () => {
       await act(async () => renderer!.unmount());
     }
     renderer = undefined;
+  });
+
+  it("toggles plan section translation action state cleanly when translation flips off and on", async () => {
+    publishTranslationSettings({ enabled: false }, "plan-off");
+    const detailProps: TaskDetailCardsProps = {
+      ...props(false),
+      columns: false,
+      translationAgentId: "agent-plan-1",
+      todo: {
+        source: "plan",
+        total: 1,
+        completed: 0,
+        items: [{ id: "1", text: "Check plan translation", status: "pending" }],
+      },
+    };
+    await act(async () => { renderer = TestRenderer.create(<TaskDetailCards {...detailProps} />); });
+    const plan = () => host(renderer!.root, "detail-plan");
+    const planHeading = () => plan().find((node) => typeof node.type === "string" && typeof node.props.accessibilityState?.expanded === "boolean");
+    expect(plan().findAll((node) => typeof node.type === "string" && node.props.testID === "detail-plan-translate")).toHaveLength(0);
+    expect(planHeading().props.children.at(-1)).toBeNull();
+
+    await act(async () => { publishTranslationSettings({ enabled: true }, "plan-on"); });
+    expect(plan().findAll((node) => typeof node.type === "string" && node.props.testID === "detail-plan-translate")).toHaveLength(1);
+    expect(planHeading().props.children.at(-1)).not.toBeNull();
   });
 });

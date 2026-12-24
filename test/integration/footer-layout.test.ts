@@ -119,7 +119,22 @@ describe.skipIf(!runnable)("reply footer over the host's turn footer, in the rea
       values: { enabled: true, mode: "openai" },
     }));
     await daemon.start();
-    await installDirectoryPlugin(daemon, providerDir, PROVIDER);
+    // Give only this suite a second plugin's visible chat footer.
+    const fixture = path.join(daemon.home, "footer-fixture");
+    fs.cpSync(providerDir, fixture, { recursive: true });
+    fs.writeFileSync(path.join(fixture, "index.client.ts"), `
+      import React from "react";
+      import { View } from "react-native";
+      import { useAgent } from "@getpaseo/plugin/client";
+      function Memo({ agentId }) {
+        const title = useAgent(agentId, agent => agent.title);
+        return title === "footer memo" ? React.createElement(View, { testID: "fixture-memo", style: { height: 54 } }) : null;
+      }
+      export default function contribute(client) {
+        return client.addChatFooterItem?.({ id: "memo", Component: Memo });
+      }
+    `);
+    await installDirectoryPlugin(daemon, fixture, PROVIDER);
     plugin = pluginCopy(process.env.BP_FOOTER_PLUGIN_REF);
     await paseo(["plugin", "install", plugin, "--home", daemon.home], 600_000);
     cwd = path.join(daemon.home, "work");
@@ -132,13 +147,14 @@ describe.skipIf(!runnable)("reply footer over the host's turn footer, in the rea
     const prompts = [
       "read:notes.txt reply:carded",          // the work card above the reply, a prompt next
       "reply:folded read:a.txt read:b.txt",   // calls the work card folds follow the reply (Grok)
-      "reply:kept failcmd",                   // a failed command, which keeps its row, follows the reply
-      "reply:runs bg",                        // the agent's own next run opens with a row
+      "reply:kept failcmd",                   // a failed command folded into the work card follows the reply
+      "reply:runs bg",                        // the agent's own next run opens with a folded failed command
       "reply:expanded sentprompt boundary:expanded-rule", // a folded turn: its rows indent, its closing rule reply does not
       "reply:planned createplan",             // Cursor's CreatePlan think row stays after the reply (#68)
       "reply:pondered think",                 // ordinary thinking after the reply is still dropped
-      "reply:merged failedit:merged.ts failedit:merged.ts failedit:merged.ts failcmd failcmd", // three failed edits draw one row
-      "sentprompt boundary:after-tool latefailcmd boundary:`SyncTests`_分割线之间的文字 read:a.txt read:b.txt boundary:newest", // the failed row above the reply carries a later timestamp
+      ...(atLeast(webHostVersion(), [0, 22, 0]) ? ["reply:before-followup wait:100 followup wait:100 reply:after-followup"] : []),
+      "reply:merged ask ask",                 // consecutive rows that remain visible at standard
+      "sentprompt boundary:after-tool latesentprompt boundary:`SyncTests`_分割线之间的文字 read:a.txt read:b.txt boundary:newest",
     ];
     const agent = await connection.api.agents.create({ config: { provider: `${PROVIDER}/footer` }, cwd, title: "footer layout", prompt: prompts[0]! });
     await settle(agent.id);
@@ -149,7 +165,7 @@ describe.skipIf(!runnable)("reply footer over the host's turn footer, in the rea
 
     browser = await launchChrome();
     // Tall enough that the whole conversation is laid out at once.
-    const connected = await connectPage(browser, web.url, daemon.host, { width: 1400, height: 3000 });
+    const connected = await connectPage(browser, web.url, daemon.host, { width: 1400, height: 3600 });
     page = connected.page;
     errors = connected.errors;
     agentUrl = `${web.url}/h/${connected.serverId}/agent/`;
@@ -157,8 +173,8 @@ describe.skipIf(!runnable)("reply footer over the host's turn footer, in the rea
     // Paseo 0.19 asks before it runs a plugin in the app; this checkout's copy is the one under test.
     const toolbars = page.locator('[data-testid="footer-toolbar"]');
     const allow = page.getByText("Allow", { exact: true });
-    await Promise.race([allow.waitFor({ timeout: 60_000 }), toolbars.first().waitFor({ timeout: 60_000 })]).catch(() => {});
-    if (await allow.isVisible()) await allow.click();
+    await Promise.race([allow.first().waitFor({ timeout: 60_000 }), toolbars.first().waitFor({ timeout: 60_000 })]).catch(() => {});
+    for (let i = 0; i < 2 && await allow.first().isVisible(); i++) await allow.first().click();
     await toolbars.nth(5).waitFor({ timeout: 120_000 });
     // Footers settle a layout pass after they mount.
     await page.waitForTimeout(2_000);
@@ -171,6 +187,14 @@ describe.skipIf(!runnable)("reply footer over the host's turn footer, in the rea
     await daemon?.dispose();
     if (plugin) fs.rmSync(plugin, { recursive: true, force: true });
   }, 120_000);
+
+  it.skipIf(!atLeast(webHostVersion(), [0, 22, 0]))("separates a second prompt within one runtime turn", async () => {
+    const first = await placement(page, "before-followup");
+    const next = await placement(page, "after-followup");
+    expect(first.plugin!.bottom).toBeLessThan(next.reply!.top);
+    expect(Math.abs(first.host!.top - first.plugin!.bottom - GAP)).toBeLessThanOrEqual(TOLERANCE);
+    expect(first.correction).toBe("0");
+  });
 
   it.each([
     { reply: "carded", why: "a prompt next, under the work card" },
@@ -192,12 +216,13 @@ describe.skipIf(!runnable)("reply footer over the host's turn footer, in the rea
     if (at.correction !== null) expect(Number(at.correction), "measured correction").toBe(0);
   });
 
-  it("leaves the host footer under a row that stays after the reply, overlapping nothing", async () => {
-    const at = await placement(page, "kept", "exit 1");
-    expect(at.plugin && at.between && at.host).toBeTruthy();
-    // The reply footer, then the failed command's row, then the host footer.
-    expect(at.between!.top).toBeGreaterThanOrEqual(at.plugin!.bottom);
-    expect(at.host!.top).toBeGreaterThanOrEqual(at.between!.bottom);
+  it("puts the host footer 4pt under the reply footer when a failed command after the reply folds into the work card", async () => {
+    const at = await placement(page, "kept");
+    expect(at.plugin && at.host).toBeTruthy();
+    const gap = at.host!.top - at.plugin!.bottom;
+    expect(Math.abs(gap - GAP), `gap ${gap}`).toBeLessThanOrEqual(TOLERANCE);
+    if (!process.env.BP_FOOTER_PLUGIN_REF) expect(at.correction, "the row reports its correction").not.toBeNull();
+    if (at.correction !== null) expect(Number(at.correction), "measured correction").toBe(0);
   });
 
   it("leaves the host footer under Cursor's CreatePlan row after the reply (#68)", async () => {
@@ -225,7 +250,7 @@ describe.skipIf(!runnable)("reply footer over the host's turn footer, in the rea
       const above = reply.parentElement!.previousElementSibling!.firstElementChild!.getBoundingClientRect();
       const below = next.previousElementSibling!.firstElementChild!.getBoundingClientRect();
       const text = reply.getBoundingClientRect();
-      const lateTool = roots.filter((root) => root.textContent?.includes("exit 1") && (root.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING)).at(-1)!;
+      const lateTool = roots.filter((root) => root.textContent?.includes("Sent prompt") && (root.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING)).at(-1)!;
       return { lateToolGap: above.top - lateTool.getBoundingClientRect().bottom, toolGap, top: text.top - above.bottom, bottom: below.top - text.bottom };
     });
     expect(gaps).toEqual({ lateToolGap: 12, toolGap: 12, top: 12, bottom: 12 });
@@ -276,8 +301,7 @@ describe.skipIf(!runnable)("reply footer over the host's turn footer, in the rea
     expect(gap).toEqual({ gap: 12, indented: true });
   });
 
-  it("spaces a merged row from the next row as a single row", async () => {
-    // Its other members draw nothing, and the host hangs its gap under each.
+  it("spaces consecutive visible rows after a reply consistently", async () => {
     const summary = await page.evaluateHandle(() => {
       const reply = [...document.querySelectorAll("[data-bcblock]")].find((block) => block.textContent === "merged")!;
       return [...document.querySelectorAll('[data-testid="turn-summary"]')]
@@ -286,16 +310,15 @@ describe.skipIf(!runnable)("reply footer over the host's turn footer, in the rea
     await summary.asElement()!.click();
     await page.getByText("merged", { exact: true }).waitFor({ timeout: 5_000 });
     await page.waitForTimeout(500);
-    const gaps = await page.evaluate(() => {
+    const gap = await page.evaluate(() => {
       const reply = [...document.querySelectorAll("[data-bcblock]")].find((block) => block.textContent === "merged")!;
       const rows = [...document.querySelectorAll("[data-bcroot]")]
         .filter((root) => root.getBoundingClientRect().height > 0 && (reply.compareDocumentPosition(root) & Node.DOCUMENT_POSITION_FOLLOWING))
         .map((root) => ({ text: root.textContent ?? "", box: root.getBoundingClientRect() }));
-      const edit = rows.findIndex((row) => row.text.includes("merged.ts"));
-      const [first, second] = rows.slice(edit + 1).filter((row) => row.text.includes("exit 1"));
-      return { merged: first!.box.top - rows[edit]!.box.bottom, single: second!.box.top - first!.box.bottom };
+      const [first, second] = rows.filter((row) => row.text.includes("Which layer?"));
+      return Math.round(second!.box.top - first!.box.bottom);
     });
-    expect(gaps.merged, JSON.stringify(gaps)).toBe(gaps.single);
+    expect(gap).toBe(4);
   });
 
   it("keeps the footer tight when a resolved Codex question repeats after the reply", async () => {
@@ -315,6 +338,22 @@ describe.skipIf(!runnable)("reply footer over the host's turn footer, in the rea
     expect(at.host!.top - at.plugin!.bottom).toBeCloseTo(GAP, 0);
     expect(Number(at.correction)).toBe(0);
     await expect.poll(() => page.getByText("Proceed?", { exact: true }).count()).toBe(1);
+  });
+
+  it.skipIf(!atLeast(webHostVersion(), [0, 20, 3]))("measures to another plugin's chat footer before the host controls", async () => {
+    const agent = await connection.api.agents.create({ config: { provider: `${PROVIDER}/footer` }, cwd,
+      title: "footer memo", prompt: "reply:memo-ready" });
+    await settle(agent.id);
+    await page.goto(agentUrl + agent.id);
+    const memo = page.getByTestId("fixture-memo");
+    await memo.waitFor();
+    await page.getByTestId("footer-toolbar").first().waitFor();
+    await page.waitForTimeout(2_000);
+    const at = await placement(page, "memo-ready");
+    const box = await memo.boundingBox();
+    expect(box!.y - at.plugin!.bottom).toBeCloseTo(GAP, 0);
+    expect(at.host!.top).toBeGreaterThanOrEqual(box!.y + box!.height);
+    expect(at.correction).toBe("0");
   });
 
   it("raises no page errors", () => {

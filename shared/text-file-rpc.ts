@@ -2,6 +2,8 @@ import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 import { isNetworkOrDevicePath } from "./network-path";
 
+export const TEXT_PREVIEW_MIB = 2;
+
 export const MARKDOWN_EXTENSIONS = new Set(["md", "markdown", "mdx", "mdown", "mkd"]);
 
 /**
@@ -55,15 +57,6 @@ const WORKSPACE_PANEL_NAMES = new Set([
   ".gitignore", ".gitattributes", ".gitmodules", ".dockerignore", ".editorconfig", ".prettierignore",
   "podfile", "rakefile", "justfile", "brewfile", "containerfile",
 ]);
-
-// File panels use exact filenames. This selector never grants chat RPC access.
-export const textPanelFiles = {
-  extensions: [...TEXT_EXTENSIONS, ...WORKSPACE_TEXT_EXTENSIONS].filter((ext) =>
-    !MARKDOWN_EXTENSIONS.has(ext) && !["html", "htm", "svg"].includes(ext)),
-  filenames: [...TEXT_NAMES, ...WORKSPACE_PANEL_NAMES, "README", "LICENSE", "CHANGELOG",
-    ".env", ".npmrc", ".eslintrc", ".prettierrc",
-    "Makefile", "Dockerfile", "Gemfile", "Procfile", "Podfile", "Rakefile", "Justfile", "Brewfile", "Containerfile"],
-};
 
 export function workspacePanelOnly(path: string): boolean {
   if (isNetworkOrDevicePath(path)) return false;

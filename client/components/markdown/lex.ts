@@ -10,8 +10,33 @@ import { Lexer, type MarkedOptions, type Token, type TokenizerThis } from "../..
 import { perfCount, perfOn } from "../../debug/perf";
 import { insightStart, insightTokenizer } from "./insight";
 import { detailsStart, detailsTokenizer } from "./details";
-import { codexBlockStart, codexBlockTokenizer, codexInlineStart, codexInlineTokenizer } from "./codex";
+import {
+  browserCompleteBlockStart,
+  browserCompleteBlockTokenizer,
+  browserCompleteInlineStart,
+  browserCompleteInlineTokenizer,
+  codexBlockStart,
+  codexBlockTokenizer,
+  codexInlineStart,
+  codexInlineTokenizer,
+} from "./codex";
 import { mentionBlockTokenizer, mentionInlineStart, mentionInlineTokenizer } from "./mention";
+
+/**
+ * Which structured directives a Markdown source may carry. `codex` is the
+ * full Codex set, `browser` only the cross-provider `::browser-complete`
+ * marker, and `none` leaves every directive literal.
+ */
+export type DirectiveMode = "codex" | "browser" | "none";
+
+export function directiveMode(codex: boolean, browser = false): DirectiveMode {
+  return codex ? "codex" : browser ? "browser" : "none";
+}
+
+export function directiveModeOf(mode: boolean | DirectiveMode | undefined = true): DirectiveMode {
+  if (mode === "codex" || mode === "browser" || mode === "none") return mode;
+  return mode ? "codex" : "none";
+}
 
 /**
  * `$$ … $$` on its own lines: TeX shown as source (plan D6, no KaTeX). An
@@ -64,7 +89,7 @@ const WIDE_PUNCTUATION = /[\u2014\u2018-\u201f\u2026\u3000-\u303f\uff01-\uff0f\u
  * `，然后看。` too. Only the URL is cut: the rest goes back to the lexer, so its
  * markdown still renders. CJK letters are left in the URL (`/wiki/中文`).
  */
-function bareUrlTokenizer(this: TokenizerThis, src: string): Token | undefined {
+export function bareUrlTokenizer(this: TokenizerThis, src: string): Token | undefined {
   if (this.lexer.state.inLink || !BARE_URL_START.test(src)) return undefined;
   const stop = src.search(WIDE_PUNCTUATION);
   if (stop < 0) return undefined;
@@ -77,7 +102,7 @@ function bareUrlTokenizer(this: TokenizerThis, src: string): Token | undefined {
  * Explicit `~~deleted~~` still falls through to marked's `del` tokenizer, and
  * inline code spans (`\`...\``) are already handled before or outside `~`.
  */
-function singleTildeTokenizer(src: string): Token | undefined {
+export function singleTildeTokenizer(src: string): Token | undefined {
   if (src.startsWith("~") && src[1] !== "~") {
     return { type: "text", raw: "~", text: "~" } as Token;
   }
@@ -114,6 +139,17 @@ export const LEXER_OPTIONS: MarkedOptions = {
   },
 };
 
+const BROWSER_OPTIONS: MarkedOptions = {
+  ...LEXER_OPTIONS,
+  extensions: {
+    renderers: {}, childTokens: {},
+    block: [mathTokenizer as never, insightTokenizer, detailsTokenizer as never, browserCompleteBlockTokenizer as never, mentionBlockTokenizer as never],
+    inline: [bareUrlTokenizer as never, singleTildeTokenizer as never, htmlBreakTokenizer as never, browserCompleteInlineTokenizer as never, mentionInlineTokenizer as never],
+    startBlock: [mathStart, insightStart, detailsStart, browserCompleteBlockStart],
+    startInline: [browserCompleteInlineStart, mentionInlineStart],
+  },
+};
+
 const LITERAL_OPTIONS: MarkedOptions = {
   ...LEXER_OPTIONS,
   extensions: {
@@ -124,9 +160,11 @@ const LITERAL_OPTIONS: MarkedOptions = {
     startInline: [mentionInlineStart],
   },
 };
+
 /** Block-level tokens only: what the splitter needs, without inline work. */
-export function lexBlockTokens(markdown: string, codex = true): Token[] {
-  return new Lexer(codex ? LEXER_OPTIONS : LITERAL_OPTIONS).blockTokens(markdown);
+export function lexBlockTokens(markdown: string, codex: boolean | DirectiveMode = true): Token[] {
+  const mode = directiveModeOf(codex);
+  return new Lexer(mode === "codex" ? LEXER_OPTIONS : mode === "browser" ? BROWSER_OPTIONS : LITERAL_OPTIONS).blockTokens(markdown);
 }
 
 const LRU_LIMIT = 500;
@@ -147,9 +185,10 @@ const tails = new Map<string, Token[]>();
  * treat the result as read-only: it is shared by every block with this
  * source. `open` marks the tail of a reply that is still streaming.
  */
-export function lexBlock(raw: string, open = false, codex = true): Token[] {
-  const key = (codex ? "1" : "0") + raw;
-  const options = codex ? LEXER_OPTIONS : LITERAL_OPTIONS;
+export function lexBlock(raw: string, open = false, codex: boolean | DirectiveMode = true): Token[] {
+  const mode = directiveModeOf(codex);
+  const key = (mode === "codex" ? "1" : mode === "browser" ? "b" : "0") + raw;
+  const options = mode === "codex" ? LEXER_OPTIONS : mode === "browser" ? BROWSER_OPTIONS : LITERAL_OPTIONS;
   const hit = lru.get(key);
   if (hit !== undefined) {
     // Re-inserting moves the key to the young end of the insertion order.

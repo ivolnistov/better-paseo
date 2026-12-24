@@ -25,8 +25,10 @@ import { imageRpc } from "./shared/image-rpc";
 import { fileStatRpc } from "./shared/file-stat-rpc";
 import { isPdfPath, pdfFileRpc, previewsAsText, textFileRpc, workspacePanelOnly } from "./shared/text-file-rpc";
 import { previewPdfFile, previewTextFile } from "./server/text-file";
-import { faviconRpc } from "./shared/favicon-rpc";
-import { createFaviconLookup } from "./server/favicon";
+import { faviconRpc, resolveFaviconRpc } from "./shared/favicon-rpc";
+import { mentionAvatarRpc, mentionProfileRpc } from "./shared/mention-avatar";
+import { readMentionAvatar, readMentionProfile } from "./server/mention-avatar";
+import { createFaviconLookup, createSiteIconLookup } from "./server/favicon";
 import { linkTitleRpc } from "./shared/link-title-rpc";
 import { createLinkTitleLookup } from "./server/link-title";
 import { markBitmapsRpc } from "./shared/mark-rpc";
@@ -37,6 +39,7 @@ import { createHighlightService } from "./server/highlight-service";
 import { HIGHLIGHT_WORKER } from "./server/highlight-worker-source";
 import { MARK_BITMAPS } from "./server/mark-bitmaps";
 import { writePerfDump } from "./server/perf-dump";
+import { workspaceApi } from "./server/tasks/provider-subagents";
 import { registerTasksServer } from "./server/tasks/register";
 import { registerTimelineTranslation } from "./server/translation/service";
 import { registerTurnUsageServer } from "./server/turn-usage";
@@ -367,7 +370,16 @@ export default function contribute(hostContext: PluginServerContext) {
   });
 
   const lookupFavicon = createFaviconLookup();
+  const lookupSiteIcon = createSiteIconLookup();
+  server.handle(resolveFaviconRpc, async ({ host, googleAllowed }) => {
+    const site = await lookupSiteIcon(host);
+    if (site.dataUri || !googleAllowed) return { ...site, fromSite: true };
+    const google = await lookupFavicon(host);
+    return { ...google, retry: google.retry || (!google.dataUri && site.retry), fromSite: false };
+  });
   server.handle(faviconRpc, async ({ host }) => lookupFavicon(host));
+  server.handle(mentionProfileRpc, async ({ openId }) => readMentionProfile(openId));
+  server.handle(mentionAvatarRpc, async ({ openId }) => readMentionAvatar(openId));
   const lookupTitle = createLinkTitleLookup();
   server.handle(linkTitleRpc, async ({ url }) => lookupTitle(url));
 
@@ -475,7 +487,7 @@ export default function contribute(hostContext: PluginServerContext) {
       if (!confined) {
         const denied = { ...empty, error: "Image is outside the workspace" };
         if (!input.agentId || !context?.paseo) return denied;
-        const owner = context.paseo.agents.ref(input.agentId);
+        const owner = (await workspaceApi(context.paseo)).agents.ref(input.agentId);
         const agent = (await owner.refresh())?.agent;
         if (!agent || agent.cwd !== input.cwd) return denied;
         const attachment = input.imageReplyAt !== undefined && input.imageBatch?.includes(input.path)

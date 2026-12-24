@@ -26,7 +26,8 @@ import { EdgeActionBar, StatusIcon, TaskDetailCards, createDetailChrome, request
 import { BoardTips } from "../cards/card-hints";
 import { cardStrings } from "../cards/strings";
 import { ActionPressable } from "../cards/action-pressable";
-import { LANE_STATUS, hostKeyOf, isHistoryLane, remoteCard, searchMessageKey, taskKey, turnRunning, type TaskHost, type LaneId, type LaneModel, type TaskCard } from "../model";
+import { LANE_STATUS, hostKeyOf, isHistoryLane, readKey, remoteCard, searchMessageKey, taskKey, turnRunning, type TaskHost, type LaneId, type LaneModel, type TaskCard } from "../model";
+
 
 import { activeStopChildren } from "../actions/stop-targets";
 import { useReducedMotion } from "../../ui/use-reduced-motion";
@@ -81,9 +82,11 @@ const SHEET_FILTER_BODY = { ...SHEET_BODY, flex: 1, minHeight: 0 } as const;
 type Sheet = { kind: "filters"; focus?: "sort" } | { kind: "details"; selection: SidebarSelection; scrollBack: DetailScrollOffsets[]; initialScroll?: DetailScrollOffsets } | null;
 type DetailNavigation = Exclude<SelectionAction, { type: "jump" }> | { type: "jump"; id: string; offsets: DetailScrollOffsets };
 
+type ScreenSafeAreaProps = PluginScreenProps & { readonly safeAreaInsets?: { readonly bottom: number } };
+
 /** The phone board (prototype 04): one lane at a time behind a tab bar, swiped or tapped. */
 export function PhoneBoard(props: {
-  screen: PluginScreenProps;
+  screen: ScreenSafeAreaProps;
   board: BoardController;
   rootRef: RefObject<View | null>;
   handlers: RefObject<BoardLayoutHandlers | null>;
@@ -92,6 +95,7 @@ export function PhoneBoard(props: {
   const theme = screen.theme;
   const colors = theme.colors;
   const hostId = screen.host.id;
+  const bottomInset = Math.max(0, screen.safeAreaInsets?.bottom ?? 0);
   const { lanes, tasks, strings, laneOrder } = board;
   const reduced = useReducedMotion();
   const palette = boardPalette(theme);
@@ -281,6 +285,8 @@ export function PhoneBoard(props: {
       onCancelStop: base.onCancelStop,
       onRead: base.onRead ? guard(base.onRead) : undefined,
       onUnread: base.onUnread ? guard(base.onUnread) : undefined,
+      onSubagentArchive: base.onSubagentArchive ? guard(base.onSubagentArchive) : undefined,
+      onSubagentUnarchive: base.onSubagentUnarchive ? guard(base.onSubagentUnarchive) : undefined,
       onUnarchive: base.onUnarchive ? guard(base.onUnarchive) : undefined,
       onArchive: base.onArchive ? guard(base.onArchive) : undefined,
       onFilter: base.onFilter,
@@ -602,6 +608,7 @@ export function PhoneBoard(props: {
               breathing={breathing}
               reduced={reduced}
               locked={pagerLocked}
+              bottomInset={bottomInset}
               onDrag={markSwiped}
               onSettle={settle}
               turn={turnPager}
@@ -617,6 +624,7 @@ export function PhoneBoard(props: {
               listRef={listRef}
               scrollToTop={scrollToTop}
               breathing={breathing}
+              bottomInset={bottomInset}
             />
           </Animated.View>
           )}
@@ -642,7 +650,7 @@ export function PhoneBoard(props: {
           <LaneMotionLayer store={motion} renderCard={renderCopy} />
         </LaneMotionProvider>
       </View>
-      <BoardNoticeBanner notice={board.notice} theme={theme} onDismiss={board.dismissNotice} testID="phone-board-notice" />
+      <BoardNoticeBanner notice={board.notice} theme={theme} onDismiss={board.dismissNotice} testID="phone-board-notice" bottom={16 + bottomInset} />
       {/* The host draws a sheet in its own portal, outside the board's type scale: each sheet carries its own. */}
       <Modal title={strings.more} open={sheet?.kind === "filters"} onOpenChange={(open) => !open && setSheet(null)}>
         <Modal.Content contentContainerStyle={SHEET_FILTER_BODY} scrollable={false}>
@@ -763,7 +771,7 @@ function DetailsSheetBodyView(props: DetailsSheetBodyProps) {
     <View {...pluginRoot} ref={bodyRef} style={{ flex: 1, minHeight: 0 }}>
       <PreferenceSyncSlot />
       {stepper ? (
-        <View style={{ minHeight: 40, paddingHorizontal: sheetIconRowInset(SHEET_STEP), flexDirection: "row", alignItems: "center" }} testID="sheet-stepper">
+        <View style={{ minHeight: SHEET_STEP.height, paddingHorizontal: sheetIconRowInset(SHEET_STEP), flexDirection: "row", alignItems: "center" }} testID="sheet-stepper">
           <SheetStep icon="ChevronLeft" label={board.strings.sidebar.previous} disabled={index <= 0} onPress={() => step(-1)} theme={theme} />
           <Text style={{ flex: 1, textAlign: "center", fontSize: F.sm, color: colors.foregroundMuted, fontVariant: ["tabular-nums"] }}>
             {`${board.strings.lanes[card.lane]} · ${index + 1} / ${props.count}`}
@@ -771,15 +779,16 @@ function DetailsSheetBodyView(props: DetailsSheetBodyProps) {
           <SheetStep icon="ChevronRight" label={board.strings.sidebar.next} disabled={index >= props.count - 1} onPress={() => step(1)} theme={theme} />
         </View>
       ) : null}
-      {/* Keyed by the card: a jump to the parent or a step starts on its messages. The card stands 4 further in than other sheet surfaces, and 8 under the sheet's header; the stepper's 40-point row already leaves room, so 4 under it (2026-12-03). */}
-      <View {...selectionWithoutComposer} testID="sheet-card-frame" style={{ flex: 1, minHeight: 0, paddingHorizontal: SHEET_DETAIL_CARD_INSET, paddingTop: stepper ? 4 : 8, paddingBottom: 12 }}>
+      {/* Keyed by the card: a jump to the parent or a step starts on its messages. The card stands 4 further in than other sheet surfaces, and 8 under the sheet's header; the compact stepper row sits flush above it with 2 under it. */}
+      <View {...selectionWithoutComposer} testID="sheet-card-frame" style={{ flex: 1, minHeight: 0, paddingHorizontal: SHEET_DETAIL_CARD_INSET, paddingTop: stepper ? 2 : 8, paddingBottom: 12 }}>
         <SidebarFilePanel taskId={searchMessageKey(card)}>
         <TranslationSettingsParentCloseContext.Provider value={props.onCloseSheet}>
         <TaskDetailCards
           key={searchMessageKey(card)}
           chat={chat}
-          // Translation reads the agent on this plugin's server's daemon: not another host's.
-          translationAgentId={remoteCard(card) ? undefined : card.subagent ? card.parent?.id : card.id}
+          // Translation runs through this plugin's server (free service or the configured endpoint)
+          // and does not read the card's daemon, so another host's card translates too.
+          translationAgentId={card.subagent ? card.parent?.id ?? card.id : card.id}
           searchQuery={board.params.query}
           card={card}
           theme={theme}
@@ -812,10 +821,10 @@ function DetailsSheetBodyView(props: DetailsSheetBodyProps) {
           lastMessage={lastMessage}
           questionContext={questionContext}
           sessionTokens={sessionTokens}
-          unarchive={board.unarchive.availableOn(card.host) ? board.unarchive : null}
-          archive={board.archive}
-          markRead={local && board.read.available ? board.read : null}
-          markUnread={local ? board.unread ?? null : null}
+          unarchive={card.subagent ? (local ? { pending: () => board.subagentArchive.pending(readKey(card)), press: () => board.subagentArchive.unarchive(card) } : null) : (board.unarchive.availableOn(card.host) ? board.unarchive : null)}
+          archive={card.subagent ? (local ? { pending: () => board.subagentArchive.pending(readKey(card)) || board.read.pending(readKey(card)) || (board.unread?.pending(readKey(card)) ?? false), press: () => board.subagentArchive.archive(card) } : null) : board.archive}
+          markRead={local && board.read.available ? (card.subagent ? { pending: (key) => board.read.pending(key) || board.subagentArchive.pending(key), press: board.read.press } : board.read) : null}
+          markUnread={local ? (card.subagent && board.unread ? { pending: (key) => board.unread.pending(key) || board.subagentArchive.pending(key), press: board.unread.press } : board.unread ?? null) : null}
           onScrollEdge={noteEdge}
         />
         </TranslationSettingsParentCloseContext.Provider>
@@ -847,15 +856,16 @@ function DetailsSheetFooter(props: Pick<DetailsSheetBodyProps, "card" | "board" 
         stop={stop}
         permissionButtons={board.buttonsFor(card)}
         onPermission={onPermission}
-        unarchive={board.unarchive.availableOn(card.host) ? board.unarchive : null}
-        archive={board.archive}
-        markRead={local && board.read.available ? board.read : null}
-        markUnread={local ? board.unread ?? null : null}
+        unarchive={card.subagent ? (local ? { pending: () => board.subagentArchive.pending(readKey(card)), press: () => board.subagentArchive.unarchive(card) } : null) : (board.unarchive.availableOn(card.host) ? board.unarchive : null)}
+        archive={card.subagent ? (local ? { pending: () => board.subagentArchive.pending(readKey(card)) || board.read.pending(readKey(card)) || (board.unread?.pending(readKey(card)) ?? false), press: () => board.subagentArchive.archive(card) } : null) : board.archive}
+        markRead={local && board.read.available ? (card.subagent ? { pending: (key) => board.read.pending(key) || board.subagentArchive.pending(key), press: board.read.press } : board.read) : null}
+        markUnread={local ? (card.subagent && board.unread ? { pending: (key) => board.unread.pending(key) || board.subagentArchive.pending(key), press: board.unread.press } : board.unread ?? null) : null}
       />;
 }
 
-/** The stepper's ‹ ›: 44 × 40 targets around a 20 icon, the icons on the sheet's content line. */
-const SHEET_STEP = { button: 44, height: 40, icon: 20 } as const;
+/** The stepper's ‹ ›: 36 × 32 targets around an 18 icon, the icons on the sheet's content line. */
+const SHEET_STEP = { button: 36, height: 32, icon: 18 } as const;
+
 
 function SheetStep(props: { icon: string; label: string; disabled: boolean; onPress(): void; theme: PluginTheme }) {
   return (
@@ -894,6 +904,7 @@ export const LanePager = memo(function LanePager(props: {
   reduced: boolean;
   /** A long press holds the touch: the pager stays where it is. */
   locked: boolean;
+  bottomInset?: number;
   onDrag(): void;
   /** The pager came to rest on another lane. */
   onSettle(lane: LaneId): void;
@@ -991,6 +1002,7 @@ export const LanePager = memo(function LanePager(props: {
               listRef={at === index ? props.listRef : undefined}
               scrollToTop={at === index ? props.scrollToTop : undefined}
               breathing={props.breathing}
+              bottomInset={props.bottomInset}
               active={at === index}
             />
           ) : null}
@@ -1010,10 +1022,12 @@ const PhoneLane = memo(function PhoneLane(props: {
   listRef?: RefObject<NativeFlatList<TaskCard> | null>;
   scrollToTop?: RefObject<(() => void) | null>;
   breathing: Animated.Value;
+  bottomInset?: number;
   /** The lane on screen; a neighbour in the pager loads no more. */
   active?: boolean;
 }) {
   const { lane, board, theme } = props;
+  const bottomInset = props.bottomInset ?? 0;
   const [refreshing, setRefreshing] = useState(false);
   const [viewportHeight, setViewportHeight] = useState(0);
   // The list's content height without the end space it was measured with. Each batch of
@@ -1112,7 +1126,7 @@ const PhoneLane = memo(function PhoneLane(props: {
   }
   const filtered = activeFilterCount(board.params, board.defaults) > 0;
   const scrollActions = props.active !== false && viewportHeight > 0 && tall;
-  const endSpace = scrollActions ? LANE_END_SPACE_WITH_ACTIONS : LANE_END_SPACE;
+  const endSpace = (scrollActions ? LANE_END_SPACE_WITH_ACTIONS : LANE_END_SPACE) + bottomInset;
   // A history lane with more pages ends at its loaded cards, and reaching them loads one more page as scrolling there does.
   const loadedEnd = isHistoryLane(lane.id) && (lane.hasMore || lane.loading);
   const onRefresh = () => {
@@ -1221,7 +1235,7 @@ const PhoneLane = memo(function PhoneLane(props: {
     <NewCardsPill
       count={props.active === false ? 0 : unseen.length}
       direction={pillDirection(lane.cards, unseen, seen.firstShown())}
-      inset={pillDirection(lane.cards, unseen, seen.firstShown()) === "up" ? 10 : 16}
+      inset={pillDirection(lane.cards, unseen, seen.firstShown()) === "up" ? 10 : 16 + bottomInset}
       hue={laneHue(theme, lane.id)}
       theme={theme}
       strings={strings}
@@ -1238,7 +1252,7 @@ const PhoneLane = memo(function PhoneLane(props: {
       testID={`phone-new-pill-${lane.id}`}
     />
     {scrollActions ? (
-      <View testID="phone-scroll-actions" style={{ position: "absolute", right: 12, bottom: SCROLL_ACTION.bottom }}>
+      <View testID="phone-scroll-actions" style={{ position: "absolute", right: 12, bottom: SCROLL_ACTION.bottom + bottomInset }}>
         {!atBottom ? <ActionPressable motion pressedScale={isNative() ? 1.1 : 1.03} testID="phone-scroll-bottom" accessibilityRole="button" accessibilityLabel={loadedEnd ? strings.scrollLoadedEnd : strings.scrollBottom} onPress={() => {
           cancelScroll();
           if (count === 0) return;

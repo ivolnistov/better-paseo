@@ -463,11 +463,13 @@ export function CardCell(props: CardCellProps) {
       permissionButtons={board.buttonsFor(card)}
       // Stop and the marks belong to the board's own host.
       stopPhase={remoteCard(card) ? "idle" : board.stop.phase(card.id)}
-      readPending={card.readable === true && !remoteCard(card) && board.read.pending(readKey(card))}
-      unreadPending={!remoteCard(card) && (board.unread?.pending(card.id) ?? false)}
-      unarchiveAvailable={board.unarchive.availableOn(card.host)}
-      unarchivePending={board.unarchive.pending(card.id, card.host)}
-      archivePending={board.archive.pending(card.id, card.host)}
+      readPending={card.readable === true && !remoteCard(card) && (board.read.pending(readKey(card)) || (card.subagent ? board.subagentArchive.pending(readKey(card)) : false))}
+      unreadPending={!remoteCard(card) && ((board.unread?.pending(readKey(card)) ?? false) || (card.subagent ? board.subagentArchive.pending(readKey(card)) : false))}
+      unarchiveAvailable={card.subagent ? !remoteCard(card) : board.unarchive.availableOn(card.host)}
+      unarchivePending={card.subagent ? (!remoteCard(card) && board.subagentArchive.pending(readKey(card))) : board.unarchive.pending(card.id, card.host)}
+      archivePending={card.subagent ? (!remoteCard(card) && (board.subagentArchive.pending(readKey(card)) || board.read.pending(readKey(card)) || (board.unread?.pending(readKey(card)) ?? false))) : board.archive.pending(card.id, card.host)}
+
+
       highlighted={
         board.highlighted !== null &&
         board.highlighted.id === card.id &&
@@ -979,7 +981,7 @@ export function CornerBadge(props: { count: number; theme: PluginTheme; ringColo
       pointerEvents="none"
       style={{ position: "absolute", ...props.style, minWidth: size, height: size, paddingHorizontal: 2, borderRadius: size / 2, backgroundColor: colors.foregroundMuted, borderWidth: 1, borderColor: props.ringColor ?? colors.surface0, alignItems: "center", justifyContent: "center" }}
     >
-      <Text testID={props.testID} style={{ fontSize: 8, lineHeight: 10, includeFontPadding: false, fontWeight: "600", fontVariant: ["tabular-nums"], color: colors.surface0 }}>
+      <Text testID={props.testID} numberOfLines={1} style={{ fontSize: 8, lineHeight: 10, includeFontPadding: false, fontWeight: "600", fontVariant: ["tabular-nums"], color: colors.surface0 }}>
         {props.count > 99 ? "99+" : props.count}
       </Text>
     </View>

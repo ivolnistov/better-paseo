@@ -142,8 +142,6 @@ export function RowText({ part, style, ...props }: TextProps & { part: keyof Row
 
 const ACTION_GAP = space.xs;
 
-export const TIMELINE_CARD_ACTION_SLOTS = 3;
-
 export interface DisclosureHeaderProps {
   expanded: boolean;
   onToggle(): void;
@@ -201,6 +199,8 @@ export interface DisclosureHeaderProps {
   meta?: ReadonlyArray<string | ReactNode>;
   /** A view before the meta Text that cannot be a span (a pressable path). */
   metaLead?: ReactNode;
+  /** A view after the meta Text that cannot be a span (a status icon). */
+  metaTrail?: ReactNode;
   /** Row-end buttons keep their slots when hovering or tabbing into the row. */
   actions?: ReactNode;
   /** Overlay the actions on a timeline row without a card surface. */
@@ -257,6 +257,11 @@ export interface DisclosureHeaderProps {
    * its actions, so the copy button stays in reach.
    */
   inert?: boolean;
+  /**
+   * A status row rather than a tool to open: it paints no hover state, takes
+   * no hover-revealed actions and shows no hover chevron or preview.
+   */
+  indicator?: boolean;
   /** The row is the header of a card inside the timeline column. */
   card?: boolean;
   /**
@@ -314,6 +319,7 @@ export function DisclosureHeader({
   count,
   meta,
   metaLead,
+  metaTrail,
   actions,
   overlayActions: overlayRowActions = false,
   actionsOnTouch = false,
@@ -329,6 +335,7 @@ export function DisclosureHeader({
   scrollAnchor,
   tone = "quiet",
   inert = false,
+  indicator = false,
   keepVerb = false,
   verbColor,
   metaFont = "mono",
@@ -361,7 +368,7 @@ export function DisclosureHeader({
   const [menuAnchor, setMenuAnchor] = useState<RowMenuAnchor | null>(null);
   const menuOpen = menuAnchor !== null;
   useEffect(() => { if (!detailsEnabled) setMenuAnchor(null); }, [detailsEnabled]);
-  const preview = useHoverPreview(Boolean(previewContent) && !expanded && !actionsActive && !inert && !isCurrent && !menuOpen, previewKey);
+  const preview = useHoverPreview(Boolean(previewContent) && !expanded && !actionsActive && !inert && !indicator && !isCurrent && !menuOpen, previewKey);
   useEffect(() => {
     if (preview.open) onPreviewOpen?.();
   }, [preview.open, onPreviewOpen]);
@@ -386,9 +393,10 @@ export function DisclosureHeader({
   const capabilities = useInputCapabilities(compact);
   const hover = useHover(anchorRef);
   const actionHover = useHover();
-  // An inert row's hover only brings up its actions.
+  // An inert row's hover only brings up its actions; an indicator row's hover does nothing.
   const actionFrame = card || overlayRowActions;
-  const hovered = (hover.hovered || (actionFrame && actionHover.hovered)) && !inert;
+  const pointerHover = (hover.hovered || (actionFrame && actionHover.hovered)) && !indicator;
+  const hovered = pointerHover && !inert;
   const { hoverProps } = hover;
   const [pressed, setPressed] = useState(false);
   const pressIn = useCallback(() => {
@@ -409,17 +417,17 @@ export function DisclosureHeader({
   const textSelect = inert && !detailsEnabled ? selectableTextStyle : unselectable;
 
   const touchActions = capabilities.touch && (actionsOnTouch || expanded);
-  const actionSlot = actions !== undefined && (capabilities.hover || touchActions);
+  const actionSlot = !indicator && actions !== undefined && (capabilities.hover || touchActions);
   // Only transient (hover-revealed) actions float over the row's end; actions
   // that stay up on touch take their own slot so they never cover the meta.
   const floatActions = actionFrame && !touchActions;
   const overlayActions = floatActions || (cellInsets !== undefined && capabilities.hover);
   const highlightRow = hovered || rowHighlighted || (detailsEnabled && (menuOpen || (!actionFrame && actionsActive) || pressed));
   const { visible: showActions, focusProps: actionFocusProps } =
-    useTimelineActionVisibility(hover.hovered || (actionFrame && actionHover.hovered) || actionsActive || touchActions);
+    useTimelineActionVisibility(pointerHover || actionsActive || touchActions);
   // An opened row shows which way it went; a status icon (running, failed)
   // keeps its place, since it says more than the direction.
-  const showChevron = !inert && ((capabilities.hover && hovered) || (expanded && !iconIsStatus));
+  const showChevron = !inert && !indicator && ((capabilities.hover && hovered) || (expanded && !iconIsStatus));
 
   const verbLabel = verb + verbSuffix;
   const baseLabel = accessibilityLabel ?? (typeof target === "string" && target ? `${verbLabel} ${target}` : verbLabel);
@@ -651,6 +659,11 @@ export function DisclosureHeader({
                 {countedTarget}
                 {metaLead}
                 {metaText}
+                {metaTrail !== null && metaTrail !== undefined ? (
+                  target === undefined && metaLead === undefined && metaText === null ? (
+                    <View style={styles.pushRight}>{metaTrail}</View>
+                  ) : metaTrail
+                ) : null}
                 {!floatActions ? rowActions : null}
                 {detailsEnabled && !inert ? (
                   <Pressable testID="details-chevron" accessibilityRole="button"

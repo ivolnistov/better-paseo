@@ -49,8 +49,8 @@ vi.mock("../../client/components/selection-actions", () => ({ useSelectionAction
 vi.mock("../../client/components/tool-callouts", () => ({ ToolCallout: () => null }));
 vi.mock("../../client/components/markdown/markdown-view", async () => {
   const rn = await import("./helpers/rn-mock");
-  return { MarkdownView: ({ text, codexDirectives, tone, streaming }: { text: string; codexDirectives?: boolean; tone?: string; streaming?: boolean }) =>
-    React.createElement(rn.Text, { testID: "reply-markdown", codexDirectives, tone, streaming }, text) };
+  return { MarkdownView: ({ text, codexDirectives, assistantReply, tone, streaming }: { text: string; codexDirectives?: boolean; assistantReply?: boolean; tone?: string; streaming?: boolean }) =>
+    React.createElement(rn.Text, { testID: "reply-markdown", codexDirectives, assistantReply, tone, streaming }, text) };
 });
 
 import { LiveAssistantRenderer, LiveToolCallRenderer, type LiveAssistantPayload, type LiveToolCallPayload } from "../../client/live-renderers";
@@ -102,7 +102,10 @@ describe.each(["web", "ios"] as const)("completed-turn toolbar on %s", (platform
         data: { text: '::browser-complete{title="Done"}', phase: "complete", ...(split ? { blockIndex: 0 } : {}) } },
     } satisfies PluginTimelineItemProps<LiveAssistantPayload>)); });
     try {
-      expect(renderer.root.findByProps({ testID: "reply-markdown" }).props.codexDirectives).toBe(["codex", "my-codex", "gemini", "grok"].includes(provider));
+      expect(renderer.root.findByProps({ testID: "reply-markdown" }).props).toMatchObject({
+        codexDirectives: ["codex", "my-codex", "gemini", "grok"].includes(provider),
+        assistantReply: true,
+      });
     } finally { await act(async () => renderer.unmount()); }
   });
   // b3128cb2 dropped `streaming` from the reply's MarkdownView. The view then
@@ -125,7 +128,8 @@ describe.each(["web", "ios"] as const)("completed-turn toolbar on %s", (platform
       expect(renderer.root.findByProps({ testID: "reply-markdown" }).props.streaming).toBe(streaming);
     } finally { await act(async () => renderer.unmount()); }
   });
-  it("shows the turn end time while matching the reply by its original timestamp", async () => {
+  it.each(["codex", "antigravity"])("keeps the original Codex details and end time when the current provider is %s", async (provider) => {
+    runtime.agent.provider = provider;
     const startedAt = new Date(2026, 9, 16, 9, 1, 0).getTime();
     const replyAt = startedAt + 10000;
     const endedAt = startedAt + 82000;
@@ -140,7 +144,7 @@ describe.each(["web", "ios"] as const)("completed-turn toolbar on %s", (platform
     });
     const release = Object.assign(vi.fn(), { ready: Promise.resolve(), subscriptionId: "s", release: async () => {} });
     runtime.api = { agents: { ref: () => ({ timeline: { refetch, subscribe: () => release } }) },
-      providers: { listModels: async () => catalog } };
+      providers: { listModels: async (name: string) => name === "codex" ? catalog : { ...catalog, provider: name, models: [] } } };
     let renderer!: ReturnType<typeof TestRenderer.create>;
     await act(async () => { renderer = TestRenderer.create(React.createElement(LiveAssistantRenderer, {
       agentId: "end-time", theme, host: { id: "local", label: "Local" }, layout: { platform, compact: platform !== "web" },
@@ -225,8 +229,10 @@ describe.each(["web", "ios"] as const)("completed-turn toolbar on %s", (platform
 
   it.each([
     { case: "a later prompt drawn by anyone", after: [entry({ type: "user_message", text: "next" }, 3, 90000, "two")], below: true },
-    { case: "a failed call of its turn, which keeps its row", after: [entry({ type: "tool_call", callId: "c-failed", name: "shell", status: "failed",
-      error: "boom", detail: { type: "shell", command: "false", exitCode: 1 } } as TimelineEntry["item"], 3, 62000, "one")], below: false },
+    { case: "a sub-agent call of its turn, which keeps its row", after: [entry({ type: "tool_call", callId: "c-kept", name: "Agent", status: "completed",
+      error: null, detail: { type: "sub_agent", description: "work", log: "" } } as TimelineEntry["item"], 3, 62000, "one")], below: false },
+    { case: "a failed call the work card folds, which the host never lays out", after: [entry({ type: "tool_call", callId: "c-failed", name: "shell", status: "failed",
+      error: "boom", detail: { type: "shell", command: "false", exitCode: 1 } } as TimelineEntry["item"], 3, 62000, "one")], below: true },
     { case: "a call the work card folds, which the host never lays out", after: [entry({ type: "tool_call", callId: "c-folded", name: "shell", status: "completed",
       error: null, detail: { type: "shell", command: "true", exitCode: 0 } } as TimelineEntry["item"], 3, 62000, "one")], below: true },
     { case: "reasoning the standard level hides", after: [entry({ type: "reasoning", text: "after the reply" }, 3, 62000, "one")], below: true },
@@ -318,7 +324,8 @@ describe.each(["web", "ios"] as const)("completed-turn toolbar on %s", (platform
       expect(refetch).toHaveBeenCalledTimes(1);
       expect(refetch).toHaveBeenCalledWith({ direction: "tail", projection: "projected", limit: 50 });
       expect(renderer.root.findByType(AssistantFooter).props).toMatchObject({
-        text: "answer", startedAt: 1000, durationMs: 2000,
+        // The incoming message starts its own visual turn, despite sharing the runtime ID.
+        text: "answer", startedAt: 1000, durationMs: 1000,
       });
       expect(subscribe).toHaveBeenCalledTimes(1);
       await act(async () => { renderer.update(React.createElement(React.Fragment, null, reply, senderless));
